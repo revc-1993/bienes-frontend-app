@@ -1,25 +1,32 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import api from '../api/axios'
 
+const router = useRouter()
+
 const transactions = ref([])
-const documentNumber = ref('')
-const typeCode = ref('')
 const loading = ref(false)
 const error = ref('')
-const downloadingId = ref(null)
+const success = ref('')
+
+// Filtros rápidos
+const search = ref('')
+const esbyeFilter = ref('')
+
+const formatEmployee = (emp) => {
+  if (!emp) return '-'
+  const fullName = [emp.name, emp.lastname].filter(Boolean).join(' ').trim() || emp.full_name || ''
+  return emp.ci ? `${fullName || 'Funcionario'} (${emp.ci})` : (fullName || '-')
+}
 
 const fetchTransactions = async () => {
   loading.value = true
   error.value = ''
   try {
-    const params = { per_page: 20 }
-    if (documentNumber.value.trim()) {
-      params.document_number = documentNumber.value.trim()
-    }
-    if (typeCode.value) {
-      params.type_code = typeCode.value
-    }
+    const params = { per_page: 25 }
+    if (search.value.trim()) params.document_number = search.value.trim()
+    if (esbyeFilter.value !== '') params.registered_esbye = esbyeFilter.value
 
     const { data } = await api.get('/transactions', { params })
     transactions.value = data.data || []
@@ -30,8 +37,14 @@ const fetchTransactions = async () => {
   }
 }
 
+const goToNewTransaction = (mode = 'ingreso') => {
+  router.push({
+    name: 'transactions.new',
+    query: { mode },
+  })
+}
+
 const downloadPdf = async (tx) => {
-  downloadingId.value = tx.id
   error.value = ''
   try {
     const response = await api.get(`/transactions/${tx.id}/pdf`, {
@@ -46,9 +59,7 @@ const downloadPdf = async (tx) => {
     link.remove()
     window.URL.revokeObjectURL(url)
   } catch (e) {
-    error.value = e.response?.data?.message || 'No se pudo descargar el acta en PDF.'
-  } finally {
-    downloadingId.value = null
+    error.value = e.response?.data?.message || 'No se pudo descargar el acta PDF.'
   }
 }
 
@@ -59,85 +70,98 @@ onMounted(fetchTransactions)
   <div class="space-y-4">
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
-        <h2 class="text-xl font-bold text-slate-900">Transacciones</h2>
-        <p class="text-sm text-slate-500">Consulta de movimientos y descarga de actas en PDF</p>
+        <h1 class="text-lg font-bold text-slate-900">Transacciones de Activos</h1>
+        <p class="text-xs text-slate-500">Historial de movimientos, custodios, motivos, actas PDF y regularización ESBYE</p>
       </div>
-
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="flex flex-wrap gap-2">
         <input
-          v-model="documentNumber"
+          v-model="search"
+          @keyup.enter="fetchTransactions"
           type="text"
-          placeholder="Nro. documento..."
-          class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+          placeholder="Buscar documento..."
+          class="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
         />
         <select
-          v-model="typeCode"
-          class="rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+          v-model="esbyeFilter"
+          class="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
         >
-          <option value="">Todos los tipos</option>
-          <option value="INGRESO">Ingreso</option>
-          <option value="ENCARGO">Encargo</option>
-          <option value="DESCARGO">Descargo</option>
-          <option value="AJUSTE">Ajuste</option>
-          <option value="CAMBIO_CUSTODIO">Cambio de custodio</option>
+          <option value="">ESBYE: Todos</option>
+          <option value="1">Registrados</option>
+          <option value="0">Pendientes</option>
         </select>
         <button
           @click="fetchTransactions"
-          class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-sm font-medium hover:bg-indigo-700 transition"
+          class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
         >
-          Buscar
+          Filtrar
+        </button>
+        <button
+          @click="goToNewTransaction('ingreso')"
+          class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700"
+        >
+          + Nueva Transacción
         </button>
       </div>
     </div>
 
-    <div v-if="error" class="p-3 rounded-lg bg-red-50 text-red-700 text-sm">
-      {{ error }}
-    </div>
+    <div v-if="success" class="p-3 rounded-lg bg-emerald-50 text-emerald-700 text-xs">{{ success }}</div>
+    <div v-if="error" class="p-3 rounded-lg bg-red-50 text-red-700 text-xs">{{ error }}</div>
 
-    <div class="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-      <table class="w-full text-sm text-left">
-        <thead class="bg-slate-50 text-slate-600 border-b border-slate-200">
+    <div class="bg-white rounded-lg border border-slate-200 overflow-x-auto">
+      <table class="w-full text-xs text-left">
+        <thead class="bg-slate-50 text-slate-600 border-b uppercase text-[10px]">
           <tr>
             <th class="p-3">Documento</th>
             <th class="p-3">Tipo</th>
             <th class="p-3">Fecha</th>
+            <th class="p-3">Custodio anterior</th>
+            <th class="p-3">Custodio actual</th>
+            <th class="p-3">Motivo (reason)</th>
+            <th class="p-3">Notas (notes)</th>
             <th class="p-3">ESBYE</th>
-            <th class="p-3">Motivo</th>
-            <th class="p-3 text-right">Acta</th>
+            <th class="p-3 text-right">Acciones</th>
           </tr>
         </thead>
         <tbody>
           <tr v-if="!loading && !transactions.length">
-            <td colspan="6" class="p-6 text-center text-slate-500">
-              No se encontraron transacciones.
-            </td>
+            <td colspan="9" class="p-6 text-center text-slate-400">Sin transacciones registradas.</td>
           </tr>
-          <tr
-            v-for="tx in transactions"
-            :key="tx.id"
-            class="border-b border-slate-100 hover:bg-slate-50"
-          >
-            <td class="p-3 font-medium text-slate-900">{{ tx.document_number }}</td>
-            <td class="p-3">{{ tx.transaction_type?.name || tx.transaction_type?.code }}</td>
-            <td class="p-3">{{ tx.transaction_date?.slice(0, 10) }}</td>
-            <td class="p-3">
+          <tr v-for="tx in transactions" :key="tx.id" class="border-b border-slate-100 hover:bg-slate-50">
+            <td class="p-3 font-mono font-medium text-slate-900 whitespace-nowrap">
+              {{ tx.document_number }}
+            </td>
+            <td class="p-3 whitespace-nowrap">
+              {{ tx.transaction_type?.name || tx.transaction_type?.code || '-' }}
+            </td>
+            <td class="p-3 whitespace-nowrap">
+              {{ tx.transaction_date?.slice(0, 10) || '-' }}
+            </td>
+            <td class="p-3 text-slate-700">
+              {{ formatEmployee(tx.origin_employee || tx.originEmployee) }}
+            </td>
+            <td class="p-3 text-slate-700">
+              {{ formatEmployee(tx.destination_employee || tx.destinationEmployee) }}
+            </td>
+            <td class="p-3 text-slate-700">
+              {{ tx.reason || '-' }}
+            </td>
+            <td class="p-3 text-slate-500 max-w-xs truncate" :title="tx.notes">
+              {{ tx.notes || '-' }}
+            </td>
+            <td class="p-3 whitespace-nowrap">
               <span
-                class="px-2 py-0.5 rounded text-xs font-medium"
-                :class="tx.registered_esbye
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-amber-100 text-amber-800'"
+                class="px-2 py-0.5 rounded text-[10px] font-semibold"
+                :class="tx.registered_esbye ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'"
               >
                 {{ tx.registered_esbye ? 'Registrado' : 'Pendiente' }}
               </span>
             </td>
-            <td class="p-3 text-slate-600">{{ tx.reason }}</td>
-            <td class="p-3 text-right">
+            <td class="p-3 text-right whitespace-nowrap space-x-1">
               <button
                 @click="downloadPdf(tx)"
-                :disabled="downloadingId === tx.id"
-                class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                class="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-100"
               >
-                {{ downloadingId === tx.id ? 'Descargando...' : 'PDF' }}
+                PDF
               </button>
             </td>
           </tr>
