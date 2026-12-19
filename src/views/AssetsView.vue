@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '../api/axios'
+import TablePagination from '../components/TablePagination.vue'
 
 const router = useRouter()
 
@@ -10,6 +11,15 @@ const search = ref('')
 const esbyeFilter = ref('')
 const loading = ref(false)
 const error = ref('')
+
+const pagination = ref({
+  current_page: 1,
+  last_page: 1,
+  per_page: 25,
+  total: 0,
+  from: 0,
+  to: 0,
+})
 
 // Modal de características y auditoría (admin / root)
 const selectedAsset = ref(null)
@@ -97,22 +107,49 @@ const formatHierarchy = (item) => {
 const formatStatus = (item) =>
   item?.status?.name || item?.status?.key || item?.status_name || item?.status || '-'
 
-const fetchAssets = async () => {
+const fetchAssets = async (targetPage = pagination.value.current_page) => {
   loading.value = true
   error.value = ''
   try {
-    const params = { per_page: 25 }
+    const params = {
+      page: targetPage,
+      per_page: pagination.value.per_page,
+    }
     if (search.value.trim()) params.search = search.value.trim()
     if (esbyeFilter.value !== '') params.registered_esbye = esbyeFilter.value
 
     const { data } = await api.get('/products', { params })
-    assets.value = data.data || []
+    const list = Array.isArray(data?.data) ? data.data : []
+    const meta = data?.meta || data
+
+    assets.value = list
+    pagination.value = {
+      current_page: Number(meta?.current_page ?? targetPage) || 1,
+      last_page: Number(meta?.last_page ?? 1) || 1,
+      per_page: Number(meta?.per_page ?? pagination.value.per_page) || 25,
+      total: Number(meta?.total ?? list.length) || 0,
+      from: Number(meta?.from ?? (list.length ? 1 : 0)) || 0,
+      to: Number(meta?.to ?? list.length) || 0,
+    }
   } catch (e) {
     error.value = e.response?.data?.message || 'No se pudieron cargar los activos.'
   } finally {
     loading.value = false
   }
 }
+
+const onFilterSubmit = () => fetchAssets(1)
+
+const onPageChange = (newPage) => fetchAssets(newPage)
+
+const onPerPageChange = (newPerPage) => {
+  pagination.value.per_page = newPerPage
+  fetchAssets(1)
+}
+
+watch(esbyeFilter, () => {
+  fetchAssets(1)
+})
 
 const openDetailModal = async (asset) => {
   detailAsset.value = asset
@@ -176,8 +213,8 @@ const openAssetModal = async (asset) => {
 
 const goToTransactionCharacteristics = (asset) => {
   router.push({
-    path: '/transactions',
-    query: { type: 'characteristics', product_id: asset.id },
+    path: '/transactions/new',
+    query: { mode: 'characteristics', product_id: asset.id },
   })
 }
 
@@ -187,7 +224,7 @@ const saveCharacteristics = async () => {
   error.value = ''
   try {
     await api.patch(`/products/${selectedAsset.value.id}/characteristics`, formChar.value)
-    await fetchAssets()
+    await fetchAssets(pagination.value.current_page)
     selectedAsset.value = null
   } catch (e) {
     error.value = e.response?.data?.message || 'Error al actualizar características.'
@@ -196,7 +233,7 @@ const saveCharacteristics = async () => {
   }
 }
 
-onMounted(fetchAssets)
+onMounted(() => fetchAssets(1))
 </script>
 
 <template>
@@ -210,7 +247,7 @@ onMounted(fetchAssets)
         <input
           v-model="search"
           type="text"
-          @keyup.enter="fetchAssets"
+          @keyup.enter="onFilterSubmit"
           placeholder="Código, serie, descripción..."
           class="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
         />
@@ -224,7 +261,7 @@ onMounted(fetchAssets)
         </select>
         <button
           type="button"
-          @click="fetchAssets"
+          @click="onFilterSubmit"
           class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700"
         >
           Filtrar
@@ -234,85 +271,104 @@ onMounted(fetchAssets)
 
     <div v-if="error" class="p-3 rounded-lg bg-red-50 text-red-700 text-xs">{{ error }}</div>
 
-    <div class="bg-white rounded-lg border border-slate-200 overflow-x-auto">
-      <table class="w-full text-xs text-left">
-        <thead class="bg-slate-50 text-slate-600 border-b uppercase text-[10px]">
-          <tr>
-            <th class="p-3">Categoría</th>
-            <th class="p-3">Código ESBYE</th>
-            <th class="p-3">Bien / Serie - Marca - Modelo</th>
-            <th class="p-3">Custodio actual</th>
-            <th class="p-3 text-right">Valor contable</th>
-            <th class="p-3">Estado registro</th>
-            <th class="p-3 text-right">Acciones</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && !assets.length">
-            <td colspan="7" class="p-6 text-center text-slate-400">Sin activos registrados.</td>
-          </tr>
-          <tr
-            v-for="item in assets"
-            :key="item.id"
-            class="border-b border-slate-100 hover:bg-slate-50"
-          >
-            <td class="p-3 text-slate-700">
-              {{ item.category?.name || item.category_name || '-' }}
-            </td>
-            <td class="p-3 font-mono text-slate-900">
-              {{ item.esbye_code || item.code_esbye || '-' }}
-            </td>
-            <td class="p-3">
-              <div class="font-semibold text-slate-900">{{ item.description || item.name || 'Bien' }}</div>
-              <div class="text-[11px] text-slate-500">
-                {{ [item.serial_number || item.serial, item.brand, item.model].filter(Boolean).join(' - ') || '-' }}
-              </div>
-            </td>
-            <td class="p-3 text-slate-700">
-              {{ formatCustodian(item) }}
-            </td>
-            <td class="p-3 text-right font-medium text-slate-900">
-              {{ formatMoney(item.price_in ?? item.book_value ?? item.value) }}
-            </td>
-            <td class="p-3">
-              <span
-                class="px-2 py-0.5 rounded text-[10px] font-semibold"
-                :class="isActive(item.is_active) ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'"
-              >
-                {{ isActive(item.is_active) ? 'Activo' : 'Inactivo' }}
-              </span>
-            </td>
-            <td class="p-3 text-right whitespace-nowrap">
-              <div class="inline-flex items-center justify-end gap-1.5">
-                <button
-                  v-if="canEditCharacteristicsDirect"
-                  type="button"
-                  @click="openAssetModal(item)"
-                  class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+    <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 text-slate-600 border-b uppercase text-[10px]">
+            <tr>
+              <th class="p-3">Categoría</th>
+              <th class="p-3">Código ESBYE</th>
+              <th class="p-3">Bien / Serie - Marca - Modelo</th>
+              <th class="p-3">Custodio actual</th>
+              <th class="p-3 text-right">Valor contable</th>
+              <th class="p-3">Estado registro</th>
+              <th class="p-3 text-right">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="loading">
+              <td colspan="7" class="p-6 text-center text-slate-400">Cargando activos...</td>
+            </tr>
+            <tr v-else-if="!assets.length">
+              <td colspan="7" class="p-6 text-center text-slate-400">Sin activos registrados.</td>
+            </tr>
+            <tr
+              v-for="item in assets"
+              :key="item.id"
+              class="border-b border-slate-100 hover:bg-slate-50"
+            >
+              <td class="p-3 text-slate-700">
+                {{ item.category?.name || item.category_name || '-' }}
+              </td>
+              <td class="p-3 font-mono text-slate-900">
+                {{ item.esbye_code || item.code_esbye || '-' }}
+              </td>
+              <td class="p-3">
+                <div class="font-semibold text-slate-900">{{ item.description || item.name || 'Bien' }}</div>
+                <div class="text-[11px] text-slate-500">
+                  {{ [item.serial_number || item.serial, item.brand, item.model].filter(Boolean).join(' - ') || '-' }}
+                </div>
+              </td>
+              <td class="p-3 text-slate-700">
+                {{ formatCustodian(item) }}
+              </td>
+              <td class="p-3 text-right font-medium text-slate-900">
+                {{ formatMoney(item.price_in ?? item.book_value ?? item.value) }}
+              </td>
+              <td class="p-3">
+                <span
+                  class="px-2 py-0.5 rounded text-[10px] font-semibold"
+                  :class="isActive(item.is_active) ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'"
                 >
-                  Características / Auditoría
-                </button>
-                <button
-                  v-else
-                  type="button"
-                  @click="goToTransactionCharacteristics(item)"
-                  class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
-                  title="Los operadores deben realizar el cambio mediante transacción"
-                >
-                  Vía transacción
-                </button>
-                <button
-                  type="button"
-                  @click="openDetailModal(item)"
-                  class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                >
-                  Ver detalles
-                </button>
-              </div>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+                  {{ isActive(item.is_active) ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="p-3 text-right whitespace-nowrap">
+                <div class="inline-flex items-center justify-end gap-1.5">
+                  <button
+                    v-if="canEditCharacteristicsDirect"
+                    type="button"
+                    @click="openAssetModal(item)"
+                    class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    Características / Auditoría
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    @click="goToTransactionCharacteristics(item)"
+                    class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                    title="Los operadores deben realizar el cambio mediante transacción"
+                  >
+                    Vía transacción
+                  </button>
+                  <button
+                    type="button"
+                    @click="openDetailModal(item)"
+                    class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Ver detalles
+                  </button>
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <TablePagination
+        :page="pagination.current_page"
+        :last-page="pagination.last_page"
+        :total="pagination.total"
+        :per-page="pagination.per_page"
+        :from="pagination.from"
+        :to="pagination.to"
+        :loading="loading"
+        :per-page-options="[15, 25, 50, 100]"
+        show-jump
+        @update:page="onPageChange"
+        @update:perPage="onPerPageChange"
+      />
     </div>
 
     <!-- Modal de detalle completo del bien -->

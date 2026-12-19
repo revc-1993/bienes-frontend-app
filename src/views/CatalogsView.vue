@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../api/axios'
+import TablePagination from '../components/TablePagination.vue'
 
 const route = useRoute()
 
@@ -22,6 +23,15 @@ const departments = ref([])
 const loading = ref(false)
 const error = ref('')
 const success = ref('')
+
+const pagination = ref({
+  current_page: 1,
+  last_page: 1,
+  per_page: 25,
+  total: 0,
+  from: 0,
+  to: 0,
+})
 
 // Modal CRUD
 const showModal = ref(false)
@@ -50,9 +60,9 @@ const syncFromRoute = () => {
 const loadHelpers = async () => {
   try {
     const [eodRes, areaRes, deptRes] = await Promise.all([
-      api.get('/catalogs/eods', { params: { per_page: 100 } }),
-      api.get('/catalogs/areas', { params: { per_page: 100 } }),
-      api.get('/catalogs/departments', { params: { per_page: 100 } }),
+      api.get('/catalogs/eods', { params: { per_page: 200 } }),
+      api.get('/catalogs/areas', { params: { per_page: 200 } }),
+      api.get('/catalogs/departments', { params: { per_page: 200 } }),
     ])
     eods.value = eodRes.data.data || eodRes.data || []
     areas.value = areaRes.data.data || areaRes.data || []
@@ -62,17 +72,40 @@ const loadHelpers = async () => {
   }
 }
 
-const fetchItems = async () => {
+const fetchItems = async (targetPage = pagination.value.current_page) => {
   loading.value = true
   error.value = ''
   try {
-    const { data } = await api.get(endpoint.value, { params: { per_page: 50 } })
-    items.value = data.data || data || []
+    const { data } = await api.get(endpoint.value, {
+      params: {
+        page: targetPage,
+        per_page: pagination.value.per_page,
+      },
+    })
+    const list = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+    const meta = data?.meta || data
+
+    items.value = list
+    pagination.value = {
+      current_page: Number(meta?.current_page ?? targetPage) || 1,
+      last_page: Number(meta?.last_page ?? 1) || 1,
+      per_page: Number(meta?.per_page ?? pagination.value.per_page) || 25,
+      total: Number(meta?.total ?? list.length) || 0,
+      from: Number(meta?.from ?? (list.length ? 1 : 0)) || 0,
+      to: Number(meta?.to ?? list.length) || 0,
+    }
   } catch (e) {
     error.value = e.response?.data?.message || 'No se pudo cargar el catálogo.'
   } finally {
     loading.value = false
   }
+}
+
+const onPageChange = (newPage) => fetchItems(newPage)
+
+const onPerPageChange = (newPerPage) => {
+  pagination.value.per_page = newPerPage
+  fetchItems(1)
 }
 
 const openCreate = () => {
@@ -86,7 +119,7 @@ const openCreate = () => {
         name: '',
         is_active: true,
       }
-    }    
+    }
     if (subEntity.value === 'departments') form.value = { area_id: areas.value[0]?.id || '', name: '', location: '', is_active: true }
   } else if (activeTab.value === 'employees') {
     form.value = { ci: '', name: '', lastname: '', job_title: '', department_id: departments.value[0]?.id || '', is_active: true }
@@ -129,7 +162,7 @@ const saveItem = async () => {
       success.value = 'Registro creado.'
     }
     showModal.value = false
-    await Promise.all([fetchItems(), loadHelpers()])
+    await Promise.all([fetchItems(pagination.value.current_page), loadHelpers()])
   } catch (e) {
     const errs = e.response?.data?.errors
     error.value = (errs && Object.values(errs)[0]?.[0]) || e.response?.data?.message || 'Error al guardar.'
@@ -143,7 +176,7 @@ const removeItem = async (row) => {
   try {
     await api.delete(`${endpoint.value}/${row.id}`)
     success.value = 'Registro eliminado.'
-    await Promise.all([fetchItems(), loadHelpers()])
+    await Promise.all([fetchItems(pagination.value.current_page), loadHelpers()])
   } catch (e) {
     error.value = e.response?.data?.message || 'No se pudo eliminar el registro.'
   }
@@ -151,16 +184,16 @@ const removeItem = async (row) => {
 
 watch(() => route.params.section, async () => {
   syncFromRoute()
-  await fetchItems()
+  await fetchItems(1)
 })
 
 watch([activeTab, subEntity], async () => {
-  await fetchItems()
+  await fetchItems(1)
 })
 
 onMounted(async () => {
   syncFromRoute()
-  await Promise.all([loadHelpers(), fetchItems()])
+  await Promise.all([loadHelpers(), fetchItems(1)])
 })
 </script>
 
@@ -171,7 +204,11 @@ onMounted(async () => {
         <h1 class="text-lg font-bold text-slate-900">Catálogos del Sistema</h1>
         <p class="text-xs text-slate-500">Jerarquía EOD → Área → Departamento, personal, categorías y estados</p>
       </div>
-      <button @click="openCreate" class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700">
+      <button
+        type="button"
+        @click="openCreate"
+        class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700"
+      >
         + Nuevo registro
       </button>
     </div>
@@ -180,6 +217,7 @@ onMounted(async () => {
       <button
         v-for="tab in sections"
         :key="tab.key"
+        type="button"
         @click="activeTab = tab.key"
         class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
         :class="activeTab === tab.key ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 border border-slate-200'"
@@ -195,6 +233,7 @@ onMounted(async () => {
             { id: 'departments', label: 'Departamentos' },
           ]"
           :key="sub.id"
+          type="button"
           @click="subEntity = sub.id"
           class="px-2.5 py-1 rounded border"
           :class="subEntity === sub.id ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-300'"
@@ -207,62 +246,82 @@ onMounted(async () => {
     <div v-if="success" class="p-3 rounded-lg bg-emerald-50 text-emerald-700 text-xs">{{ success }}</div>
     <div v-if="error" class="p-3 rounded-lg bg-red-50 text-red-700 text-xs">{{ error }}</div>
 
-    <div class="bg-white rounded-lg border border-slate-200 overflow-x-auto">
-      <table class="w-full text-xs text-left">
-        <thead class="bg-slate-50 text-slate-600 border-b uppercase text-[10px]">
-          <tr>
-            <th class="p-3">ID</th>
-            <th class="p-3">Nombre / Identificación</th>
-            <th class="p-3">Detalle / Jerarquía</th>
-            <th class="p-3">Estado</th>
-            <th class="p-3 text-right">Acciones</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-if="!loading && !items.length">
-            <td colspan="5" class="p-6 text-center text-slate-400">Sin registros.</td>
-          </tr>
-          <tr v-for="row in items" :key="row.id" class="border-b border-slate-100 hover:bg-slate-50">
-            <td class="p-3 font-medium">#{{ row.id }}</td>
-            <td class="p-3 font-semibold text-slate-900">
-              {{ row.full_name || row.name || `${row.name || ''} ${row.lastname || ''}`.trim() }}
-            </td>
-            <td class="p-3 text-slate-600">
-              <template v-if="activeTab === 'employees'">
-                CI: {{ row.ci }} · {{ row.job_title || 'Sin cargo' }} · {{ row.department?.name || '' }}
-              </template>
-              <template v-else-if="activeTab === 'locations' && subEntity === 'departments'">
-                {{ row.area?.eod?.name || '' }} / {{ row.area?.name || '' }} · {{ row.location || 'Sin ubicación' }}
-              </template>
-              <template v-else-if="activeTab === 'locations' && subEntity === 'areas'">
-                EOD: {{ row.eod?.name || `#${row.eod_id}` }} · Nivel: {{ row.level_type || 'Sede' }}
-              </template>
-              <template v-else>
-                {{ row.description || row.code || '-' }}
-              </template>
-            </td>
-            <td class="p-3">
-              <span class="px-2 py-0.5 rounded text-[10px] font-semibold"
-                :class="row.is_active !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'">
-                {{ row.is_active !== false ? 'Activo' : 'Inactivo' }}
-              </span>
-            </td>
-            <td class="p-3 text-right space-x-1">
-              <button @click="openEdit(row)" class="rounded border border-slate-300 px-2.5 py-1 text-[11px] hover:bg-slate-100">
-                Editar
-              </button>
-              <button
-                v-if="!row.is_system"
-                @click="removeItem(row)"
-                class="rounded border border-red-200 text-red-600 px-2.5 py-1 text-[11px] hover:bg-red-50"
-              >
-                Eliminar
-              </button>
-              <span v-else class="text-[10px] text-slate-400 px-1">Sistema</span>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+    <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-xs text-left">
+          <thead class="bg-slate-50 text-slate-600 border-b uppercase text-[10px]">
+            <tr>
+              <th class="p-3">ID</th>
+              <th class="p-3">Nombre / Identificación</th>
+              <th class="p-3">Detalle / Jerarquía</th>
+              <th class="p-3">Estado</th>
+              <th class="p-3 text-right">Acciones</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-if="loading">
+              <td colspan="5" class="p-6 text-center text-slate-400">Cargando registros...</td>
+            </tr>
+            <tr v-else-if="!items.length">
+              <td colspan="5" class="p-6 text-center text-slate-400">Sin registros.</td>
+            </tr>
+            <tr v-for="row in items" :key="row.id" class="border-b border-slate-100 hover:bg-slate-50">
+              <td class="p-3 font-medium">#{{ row.id }}</td>
+              <td class="p-3 font-semibold text-slate-900">
+                {{ row.full_name || row.name || `${row.name || ''} ${row.lastname || ''}`.trim() }}
+              </td>
+              <td class="p-3 text-slate-600">
+                <template v-if="activeTab === 'employees'">
+                  CI: {{ row.ci }} · {{ row.job_title || 'Sin cargo' }} · {{ row.department?.name || '' }}
+                </template>
+                <template v-else-if="activeTab === 'locations' && subEntity === 'departments'">
+                  {{ row.area?.eod?.name || '' }} / {{ row.area?.name || '' }} · {{ row.location || 'Sin ubicación' }}
+                </template>
+                <template v-else-if="activeTab === 'locations' && subEntity === 'areas'">
+                  EOD: {{ row.eod?.name || `#${row.eod_id}` }} · Nivel: {{ row.level_type || 'Sede' }}
+                </template>
+                <template v-else>
+                  {{ row.description || row.code || '-' }}
+                </template>
+              </td>
+              <td class="p-3">
+                <span class="px-2 py-0.5 rounded text-[10px] font-semibold"
+                  :class="row.is_active !== false ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'">
+                  {{ row.is_active !== false ? 'Activo' : 'Inactivo' }}
+                </span>
+              </td>
+              <td class="p-3 text-right space-x-1">
+                <button type="button" @click="openEdit(row)" class="rounded border border-slate-300 px-2.5 py-1 text-[11px] hover:bg-slate-100">
+                  Editar
+                </button>
+                <button
+                  v-if="!row.is_system"
+                  type="button"
+                  @click="removeItem(row)"
+                  class="rounded border border-red-200 text-red-600 px-2.5 py-1 text-[11px] hover:bg-red-50"
+                >
+                  Eliminar
+                </button>
+                <span v-else class="text-[10px] text-slate-400 px-1">Sistema</span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <TablePagination
+        :page="pagination.current_page"
+        :last-page="pagination.last_page"
+        :total="pagination.total"
+        :per-page="pagination.per_page"
+        :from="pagination.from"
+        :to="pagination.to"
+        :loading="loading"
+        :per-page-options="[15, 25, 50, 100]"
+        show-jump
+        @update:page="onPageChange"
+        @update:perPage="onPerPageChange"
+      />
     </div>
 
     <!-- Modal CRUD -->
