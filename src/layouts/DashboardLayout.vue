@@ -32,10 +32,10 @@ const logout = async () => {
     >
       <div class="h-16 px-5 flex items-center gap-2.5 border-b border-slate-800">
         <div class="w-7 h-7 rounded bg-indigo-600 text-white flex items-center justify-center font-bold text-xs">
-          RF
+          SB
         </div>
         <span class="font-bold tracking-wide text-white text-sm">
-          RACKFLASH<span class="text-indigo-400">LITE</span>
+          SISTEMA DE BIENES<span class="text-indigo-400"></span>
         </span>
       </div>
 

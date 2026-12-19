@@ -1,6 +1,9 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import api from '../api/axios'
+import { useAuthStore } from '../stores/auth'
+
+const authStore = useAuthStore()
 
 const kpis = ref({
   total: 0,
@@ -13,6 +16,22 @@ const kpis = ref({
 })
 const recentTransactions = ref([])
 const locations = ref([])
+
+const activeEod = computed(() => {
+  if (authStore.userEod?.code || authStore.userEod?.name) {
+    return authStore.userEod
+  }
+  const first = locations.value?.[0]
+  if (!first) return null
+  return { code: first.code || '', name: first.name || '' }
+})
+
+const eodBadgeLabel = computed(() => {
+  const eod = activeEod.value
+  if (!eod) return 'EOD: —'
+  if (eod.code && eod.name) return `${eod.code} · ${eod.name}`
+  return eod.code || eod.name
+})
 
 const fetchAllProducts = async () => {
   const all = []
@@ -86,7 +105,16 @@ onMounted(async () => {
 
 <template>
   <div class="space-y-6">
-    <h1 class="text-lg font-bold text-slate-900">Panel de Control - Activo Fijo</h1>
+    <div class="flex items-center justify-between gap-3">
+      <h1 class="text-lg font-bold text-slate-900 truncate">Panel de Control - Activo Fijo</h1>
+      <span
+        :title="activeEod?.name || 'Entidad Operativa Desconcentrada'"
+        class="shrink-0 inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 text-[11px] font-semibold text-indigo-700 max-w-65 truncate"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-indigo-600 shrink-0"></span>
+        <span class="truncate">{{ eodBadgeLabel }}</span>
+      </span>
+    </div>
 
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4">
       <div class="bg-white rounded-lg border border-slate-200 border-t-4 border-t-indigo-600 p-4">

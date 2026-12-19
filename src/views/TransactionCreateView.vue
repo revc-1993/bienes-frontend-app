@@ -6,675 +6,344 @@ import api from '../api/axios'
 const route = useRoute()
 const router = useRouter()
 
-const categories = ref([])
-const employees = ref([])
-const departments = ref([])
-
-const saving = ref(false)
-const error = ref('')
-const catalogWarning = ref('')
-
-const modeTabs = [
-  { key: 'ingreso', label: 'Ingreso (nuevos)' },
+const MODES = [
+  { key: 'ingreso', label: 'Ingreso (nuevo)' },
   { key: 'ajuste', label: 'Ajuste' },
   { key: 'encargo', label: 'Encargo' },
   { key: 'descargo', label: 'Descargo' },
   { key: 'cambio_custodio', label: 'Cambio de custodio' },
-  { key: 'cambio_caracteristicas', label: 'Cambio de características' },
+  { key: 'characteristics', label: 'Cambio de características' },
 ]
 
-const endpointByMode = {
-  ingreso: '/transactions/ingresos',
-  ajuste: '/transactions/ajustes',
-  encargo: '/transactions/encargos',
-  descargo: '/transactions/descargos',
-  cambio_custodio: '/transactions/cambios-custodio',
-  cambio_caracteristicas: '/transactions/cambio-caracteristicas',
-}
+const mode = ref('ingreso')
+const submitting = ref(false)
+const error = ref('')
+const success = ref('')
 
+// Catálogos
+const employees = ref([])
+const productSearch = ref('')
+const products = ref([])
+const loadingProducts = ref(false)
+const selectedProductIds = ref([])
+const selectedProductsMap = ref({})
+
+// Cabecera común
 const form = ref({
-  mode: 'ingreso',
   transaction_date: new Date().toISOString().slice(0, 10),
-  origin_employee_id: '',
-  destination_employee_id: '',
-  previous_employee_id: '',
-  new_employee_id: '',
   reason: '',
   notes: '',
-  characteristics: {
-    brand: '',
-    model: '',
-    serial_number: '',
-    color: '',
-    condition: 'BUENO',
-    notes: '',
-  },
+  origin_employee_id: '',
+  destination_employee_id: '',
+  origin_department_id: '',
+  destination_department_id: '',
+  // Ingreso / ajuste
+  category_id: '',
+  status_id: '',
+  esbye_code: '',
+  description: '',
+  price_in: '',
+  brand: '',
+  model: '',
+  serial_number: '',
+  color: '',
+  condition: 'BUENO',
 })
 
-const ingresoItems = ref([])
+// Características para modo `characteristics`
+const charForm = ref({
+  brand: '',
+  model: '',
+  serial_number: '',
+  color: '',
+  condition: 'BUENO',
+  notes: '',
+})
 
-// Búsqueda rápida y selección múltiple para flujos sobre bienes existentes
-const assetSearch = ref('')
-const assetResults = ref([])
-const searchingAssets = ref(false)
-const selectedAssets = ref([])
-
-const isIngreso = computed(() => form.value.mode === 'ingreso')
-const isAjuste = computed(() => form.value.mode === 'ajuste')
-const isEncargo = computed(() => form.value.mode === 'encargo')
-const isDescargo = computed(() => form.value.mode === 'descargo')
-const isCambioCustodio = computed(() => form.value.mode === 'cambio_custodio')
-const isCambioCaracteristicas = computed(() => form.value.mode === 'cambio_caracteristicas')
-
-const requiresActiveAssets = computed(
-  () => isAjuste.value || isEncargo.value || isDescargo.value
+const isCharacteristics = computed(() => mode.value === 'characteristics')
+const showCustodianFields = computed(() =>
+  ['encargo', 'descargo', 'cambio_custodio'].includes(mode.value)
 )
 
-const normalizeList = (res) => {
-  const payload = res?.data
-  if (Array.isArray(payload)) return payload
-  if (Array.isArray(payload?.data)) return payload.data
-  if (Array.isArray(payload?.categories)) return payload.categories
-  return []
-}
+const selectedAssets = computed(() =>
+  selectedProductIds.value
+    .map((id) => selectedProductsMap.value[id] || products.value.find((p) => p.id === id))
+    .filter(Boolean)
+)
 
-const categoryLabel = (c) =>
-  c.name || c.title || c.description || c.category_name || `Categoría #${c.id}`
-
-const findEmployee = (id) => {
-  if (!id) return null
-  return employees.value.find((e) => String(e.id) === String(id)) || null
-}
-
-const findDepartmentById = (id) => {
-  if (!id) return null
-  return departments.value.find((d) => String(d.id) === String(id)) || null
-}
-
-const resolveEmployeeDepartment = (employee) => {
-  if (!employee) return null
-  if (employee.department && typeof employee.department === 'object') {
-    return employee.department
-  }
-  if (employee.current_department && typeof employee.current_department === 'object') {
-    return employee.current_department
-  }
-  const deptId = employee.department_id ?? employee.current_department_id
-  return findDepartmentById(deptId)
-}
-
-const formatDepartmentLocation = (dept) => {
-  if (!dept) return 'Sin departamento asignado'
-  const parts = [dept.name, dept.location].filter(Boolean)
-  return parts.length ? parts.join(' — ') : 'Sin ubicación'
-}
-
-const originEmployee = computed(() => findEmployee(form.value.origin_employee_id))
-const destinationEmployee = computed(() => findEmployee(form.value.destination_employee_id))
-const previousEmployee = computed(() => findEmployee(form.value.previous_employee_id))
-const newEmployee = computed(() => findEmployee(form.value.new_employee_id))
-
-const originDepartment = computed(() => {
-  if (isCambioCustodio.value) {
-    return resolveEmployeeDepartment(previousEmployee.value)
-  }
-  return resolveEmployeeDepartment(originEmployee.value)
-})
-
-const destinationDepartment = computed(() => {
-  if (isCambioCustodio.value) {
-    return resolveEmployeeDepartment(newEmployee.value)
-  }
-  return resolveEmployeeDepartment(destinationEmployee.value)
-})
+const primaryAsset = computed(() => selectedAssets.value[0] || null)
 
 const formatEmployee = (emp) => {
-  if (!emp) return '-'
-  const fullName = [emp.name, emp.lastname].filter(Boolean).join(' ').trim() || emp.full_name || ''
-  return emp.ci ? `${fullName || 'Funcionario'} (${emp.ci})` : (fullName || '-')
+  if (!emp) return 'Sin asignar'
+  const fullName = [emp.name, emp.lastname].filter(Boolean).join(' ').trim() || emp.full_name || 'Funcionario'
+  return emp.ci ? `${fullName} (${emp.ci})` : fullName
 }
 
-const findAssetManagerFallback = () => {
-  return (
-    employees.value.find((e) => {
-      const text = `${e.position || ''} ${e.role || ''} ${e.cargo || ''} ${e.department?.name || ''}`.toLowerCase()
-      return text.includes('activo') && (text.includes('responsable') || text.includes('jefe') || text.includes('provincial'))
-    }) || null
-  )
+const formatCustodian = (item) => {
+  const emp = item?.current_employee || item?.employee || item?.custodian
+  return emp ? formatEmployee(emp) : 'Sin asignar'
 }
 
-const extractCurrentCustodian = (product) => {
-  if (!product) return null
-
-  const embedded =
-    product.current_employee ||
-    product.employee ||
-    product.custodian ||
-    product.current_custodian ||
-    null
-
-  if (embedded?.id) {
-    return findEmployee(embedded.id) || embedded
-  }
-
-  const empId =
-    product.current_employee_id ??
-    product.employee_id ??
-    product.custodian_id ??
-    null
-
-  return findEmployee(empId)
+const formatDepartment = (item) => {
+  const dept = item?.current_department || item?.department || item?.current_employee?.department
+  if (!dept) return 'Sin departamento'
+  return [dept.name, dept.location].filter(Boolean).join(' — ') || 'Sin departamento'
 }
 
-const getCustodianId = (product) => {
-  if (!product) return null
-  const cust = extractCurrentCustodian(product)
-  return (
-    cust?.id ??
-    product.current_employee_id ??
-    product.employee_id ??
-    product.custodian_id ??
-    product.current_custodian_id ??
-    null
-  )
-}
-
-const isProductActive = (product) => {
-  if (!product) return false
-
-  if (product.is_active === false || product.is_active === 0 || product.is_active === '0') {
-    return false
-  }
-
-  const statusText = String(
-    product.status?.key ||
-    product.status?.name ||
-    product.status_key ||
-    product.status ||
-    ''
-  ).toLowerCase()
-
-  if (
-    statusText.includes('inactiv') ||
-    statusText.includes('baja') ||
-    statusText.includes('descarg') ||
-    statusText.includes('eliminad')
-  ) {
-    return false
-  }
-
-  return true
-}
-
-const hasActiveCustodian = (product) => {
-  if (!product) return false
-  return Boolean(getCustodianId(product))
-}
-
-const hasDescargableCustodian = (product) => hasActiveCustodian(product)
-
-const descargoCustodianIds = computed(() => {
-  const ids = selectedAssets.value
-    .map((p) => getCustodianId(p))
-    .filter((id) => id !== null && id !== undefined && id !== '')
-  return Array.from(new Set(ids.map((id) => String(id))))
-})
-
-const hasMixedDescargoCustodians = computed(() => {
-  if (!isDescargo.value || !selectedAssets.value.length) return false
-  if (descargoCustodianIds.value.length !== 1) return true
-  const commonId = descargoCustodianIds.value[0]
-  return selectedAssets.value.some((p) => String(getCustodianId(p)) !== commonId)
-})
-
-const cambioCustodianIds = computed(() => {
-  const ids = selectedAssets.value
-    .map((p) => getCustodianId(p))
-    .filter((id) => id !== null && id !== undefined && id !== '')
-  return Array.from(new Set(ids.map((id) => String(id))))
-})
-
-const hasMixedCambioCustodians = computed(() => {
-  if (!isCambioCustodio.value || !selectedAssets.value.length) return false
-  if (cambioCustodianIds.value.length !== 1) return true
-  const commonId = cambioCustodianIds.value[0]
-  return selectedAssets.value.some((p) => String(getCustodianId(p)) !== commonId)
-})
-
-const visibleAssetResults = computed(() => {
-  if (!requiresActiveAssets.value) return assetResults.value
-  return assetResults.value.filter(isProductActive)
-})
-
-const syncOriginFromSelection = () => {
-  if (isCambioCustodio.value) {
-    if (selectedAssets.value.length && !hasMixedCambioCustodians.value) {
-      form.value.previous_employee_id = cambioCustodianIds.value[0]
-    } else if (!selectedAssets.value.length) {
-      form.value.previous_employee_id = ''
-    }
-    return
-  }
-
-  if (isDescargo.value) {
-    if (selectedAssets.value.length && !hasMixedDescargoCustodians.value) {
-      form.value.origin_employee_id = descargoCustodianIds.value[0]
-    } else if (!selectedAssets.value.length) {
-      form.value.origin_employee_id = ''
-    }
-    return
-  }
-
-  if (!isEncargo.value) return
-
-  if (!selectedAssets.value.length) {
-    form.value.origin_employee_id = ''
-    return
-  }
-
-  const custodians = selectedAssets.value.map(extractCurrentCustodian).filter(Boolean)
-  const first = custodians[0] || findAssetManagerFallback()
-
-  form.value.origin_employee_id = first?.id ?? ''
-}
-
-const originCustodianConflict = computed(() => {
-  if (!isEncargo.value || selectedAssets.value.length < 2) return false
-  const ids = new Set(
-    selectedAssets.value
-      .map((p) => getCustodianId(p))
-      .filter((id) => id !== undefined && id !== null)
-  )
-  return ids.size > 1
-})
-
-const encargoBlockedAssets = computed(() => {
-  if (!isEncargo.value) return []
-  return selectedAssets.value.filter((p) => !isProductActive(p) || hasActiveCustodian(p))
-})
-
-const descargoBlockedAssets = computed(() => {
-  if (!isDescargo.value) return []
-  return selectedAssets.value.filter((p) => !isProductActive(p) || !hasDescargableCustodian(p))
-})
-
-const ajusteBlockedAssets = computed(() => {
-  if (!isAjuste.value) return []
-  return selectedAssets.value.filter((p) => !isProductActive(p))
-})
-
-const loadCatalogs = async () => {
-  catalogWarning.value = ''
-
-  const [catRes, empRes, deptRes] = await Promise.all([
-    api.get('/catalogs/categories', { params: { per_page: 200 } }).catch(() => ({ data: [] })),
-    api.get('/catalogs/employees', { params: { per_page: 200 } }).catch(() => ({ data: [] })),
-    api.get('/catalogs/departments', { params: { per_page: 200 } }).catch(() => null),
-  ])
-
-  categories.value = normalizeList(catRes)
-  employees.value = normalizeList(empRes)
-
-  const deptList = deptRes ? normalizeList(deptRes) : []
-  if (deptList.length) {
-    departments.value = deptList
-  } else {
-    const map = new Map()
-    for (const emp of employees.value) {
-      const dept = emp.department || emp.current_department
-      if (dept?.id && !map.has(dept.id)) {
-        map.set(dept.id, dept)
-      }
-    }
-    departments.value = Array.from(map.values())
-  }
-
-  if (!categories.value.length) {
-    catalogWarning.value = 'No se cargaron categorías desde /catalogs/categories.'
-  }
-
-  const defaultCatId = categories.value[0]?.id ?? ''
-  if (defaultCatId) {
-    for (const row of ingresoItems.value) {
-      if (!row.category_id) row.category_id = defaultCatId
-    }
-  }
-
-  syncOriginFromSelection()
-}
-
-const addIngresoItem = () => {
-  ingresoItems.value.push({
-    category_id: categories.value[0]?.id || '',
-    esbye_code: '',
-    description: '',
-    serial_number: '',
-    brand: '',
-    model: '',
-    color: '',
-    condition: 'BUENO',
-    price_in: 0,
+const hydrateCharFormFromAsset = (asset) => {
+  charForm.value = {
+    brand: asset?.brand ?? '',
+    model: asset?.model ?? '',
+    serial_number: asset?.serial_number ?? '',
+    color: asset?.color ?? '',
+    condition: asset?.condition ?? 'BUENO',
     notes: '',
-  })
-}
-
-const removeIngresoItem = (idx) => {
-  ingresoItems.value.splice(idx, 1)
-}
-
-const searchProducts = async () => {
-  searchingAssets.value = true
-  try {
-    const params = {
-      search: assetSearch.value.trim(),
-      per_page: 30,
-    }
-    if (requiresActiveAssets.value) {
-      params.only_active = 1
-    }
-
-    const { data } = await api.get('/products', { params })
-    assetResults.value = data.data || []
-  } finally {
-    searchingAssets.value = false
   }
 }
 
-const isSelected = (id) => selectedAssets.value.some((p) => p.id === id)
-
-const isAssetDisabled = (product) => {
-  if (isAjuste.value) return !isProductActive(product)
-  if (isEncargo.value) return !isProductActive(product) || hasActiveCustodian(product)
-  if (isDescargo.value) {
-    if (!isProductActive(product) || !hasDescargableCustodian(product)) return true
-    const custId = getCustodianId(product)
-    if (selectedAssets.value.length && descargoCustodianIds.value.length === 1) {
-      return String(custId) !== descargoCustodianIds.value[0]
-    }
-    return false
-  }
-  if (isCambioCustodio.value) {
-    const custId = getCustodianId(product)
-    if (!custId) return true
-    if (selectedAssets.value.length && cambioCustodianIds.value.length === 1) {
-      return String(custId) !== cambioCustodianIds.value[0]
-    }
-  }
-  return false
-}
-
-const toggleAsset = (product) => {
-  if (isSelected(product.id)) {
-    selectedAssets.value = selectedAssets.value.filter((p) => p.id !== product.id)
-    error.value = ''
-    syncOriginFromSelection()
-    return
-  }
-
-  if (isAjuste.value && !isProductActive(product)) {
-    error.value = `El bien ${product.esbye_code || product.code || product.id} está inactivo y no puede ajustarse.`
-    return
-  }
-
-  if (isEncargo.value && !isProductActive(product)) {
-    error.value = `El bien ${product.esbye_code || product.code || product.id} está inactivo y no puede encargarse.`
-    return
-  }
-
-  if (isEncargo.value && hasActiveCustodian(product)) {
-    const cust = extractCurrentCustodian(product)
-    const custLabel = cust ? formatEmployee(cust) : 'otro funcionario'
-    error.value = `No se puede encargar el bien ${product.esbye_code || product.code || product.id}: ya tiene custodio activo (${custLabel}). Usa Cambio de custodio o Descargo.`
-    return
-  }
-
-  if (isDescargo.value && !isProductActive(product)) {
-    error.value = `El bien ${product.esbye_code || product.code || product.id} está inactivo y no puede descargarse.`
-    return
-  }
-
-  if (isDescargo.value && !hasDescargableCustodian(product)) {
-    error.value = `El bien ${product.esbye_code || product.code || product.id} no tiene un custodio activo para descargar.`
-    return
-  }
-
-  if (isDescargo.value) {
-    const custId = getCustodianId(product)
-    if (
-      selectedAssets.value.length &&
-      descargoCustodianIds.value.length === 1 &&
-      String(custId) !== descargoCustodianIds.value[0]
-    ) {
-      error.value = 'Todos los bienes en un Descargo deben pertenecer al mismo custodio actual.'
-      return
-    }
-  }
-
-  if (isCambioCustodio.value) {
-    const custId = getCustodianId(product)
-    if (!custId) {
-      error.value = `El bien ${product.esbye_code || product.code || product.id} no tiene custodio actual para cambio de custodio.`
-      return
-    }
-    if (
-      selectedAssets.value.length &&
-      cambioCustodianIds.value.length === 1 &&
-      String(custId) !== cambioCustodianIds.value[0]
-    ) {
-      error.value = 'Todos los bienes en un Cambio de custodio deben pertenecer al mismo custodio actual.'
-      return
-    }
-  }
-
-  error.value = ''
-  selectedAssets.value.push(product)
-  syncOriginFromSelection()
-}
-
-const buildPayload = () => {
-  const base = {
-    transaction_date: form.value.transaction_date,
-    reason: form.value.reason,
-    notes: form.value.notes || null,
-    origin_department_id: originDepartment.value?.id ?? null,
-    destination_department_id: destinationDepartment.value?.id ?? null,
-  }
-
-  if (form.value.mode === 'ingreso') {
-    return {
-      ...base,
-      origin_employee_id: form.value.origin_employee_id || null,
-      destination_employee_id: form.value.destination_employee_id || null,
-      items: ingresoItems.value,
-    }
-  }
-
-  const productIds = selectedAssets.value.map((p) => p.id)
-
-  if (form.value.mode === 'descargo') {
-    return {
-      ...base,
-      origin_employee_id: form.value.origin_employee_id || null,
-      destination_employee_id: null,
-      product_ids: productIds,
-    }
-  }
-
-  if (form.value.mode === 'cambio_custodio') {
-    return {
-      ...base,
-      previous_employee_id: form.value.previous_employee_id || null,
-      new_employee_id: form.value.new_employee_id || null,
-      product_ids: productIds,
-      implicit_movements: ['descargo_anterior', 'encargo_nuevo'],
-    }
-  }
-
-  if (form.value.mode === 'cambio_caracteristicas') {
-    const cleanChars = Object.fromEntries(
-      Object.entries(form.value.characteristics || {}).filter(
-        ([, v]) => v !== '' && v !== null && v !== undefined
-      )
-    )
-    return {
-      ...base,
-      origin_employee_id: form.value.origin_employee_id || null,
-      destination_employee_id: form.value.destination_employee_id || null,
-      product_ids: productIds,
-      characteristics: cleanChars,
-    }
-  }
-
-  return {
-    ...base,
-    origin_employee_id: form.value.origin_employee_id || null,
-    destination_employee_id: form.value.destination_employee_id || null,
-    product_ids: productIds,
-  }
-}
-
-const submit = async () => {
-  error.value = ''
-
-  if (!isIngreso.value && !selectedAssets.value.length) {
-    error.value = 'Selecciona al menos un bien de la búsqueda.'
-    return
-  }
-
-  if (isAjuste.value && ajusteBlockedAssets.value.length) {
-    error.value = 'Solo se pueden ajustar bienes en estado activo.'
-    return
-  }
-
-  if (isEncargo.value && encargoBlockedAssets.value.length) {
-    error.value = 'Solo se pueden encargar bienes activos sin custodio activo. Retira los bienes no válidos o usa Cambio de custodio.'
-    return
-  }
-
-  if (isDescargo.value) {
-    if (descargoBlockedAssets.value.length) {
-      error.value = 'Solo se pueden descargar bienes activos que tengan un custodio activo asignado.'
-      return
-    }
-    if (hasMixedDescargoCustodians.value) {
-      error.value = 'No se puede ejecutar Descargo: todos los bienes seleccionados deben pertenecer al mismo custodio actual.'
-      return
-    }
-  }
-
-  if (isCambioCustodio.value) {
-    if (hasMixedCambioCustodians.value) {
-      error.value = 'No se puede ejecutar Cambio de custodio: todos los bienes seleccionados deben pertenecer al mismo custodio actual.'
-      return
-    }
-    if (
-      form.value.previous_employee_id &&
-      form.value.new_employee_id &&
-      String(form.value.previous_employee_id) === String(form.value.new_employee_id)
-    ) {
-      error.value = 'El nuevo custodio debe ser distinto al custodio anterior.'
-      return
-    }
-  }
-
-  saving.value = true
-  try {
-    const endpoint = endpointByMode[form.value.mode]
-    await api.post(endpoint, buildPayload())
-    router.push({ name: 'transactions' })
-  } catch (e) {
-    const errs = e.response?.data?.errors
-    error.value =
-      (errs && Object.values(errs)[0]?.[0]) ||
-      e.response?.data?.message ||
-      'Error al registrar la transacción.'
-  } finally {
-    saving.value = false
-  }
-}
-
-watch(() => form.value.mode, async (newMode) => {
-  error.value = ''
-  form.value.destination_employee_id = ''
-
-  if (newMode === 'ingreso' && !ingresoItems.value.length) {
-    addIngresoItem()
-  }
-  if (newMode !== 'ingreso') {
-    if (newMode === 'ajuste') {
-      const inactive = selectedAssets.value.filter((p) => !isProductActive(p))
-      if (inactive.length) {
-        selectedAssets.value = selectedAssets.value.filter(isProductActive)
-        error.value = 'Se retiraron de la selección los bienes inactivos.'
-      }
-    } else if (newMode === 'encargo') {
-      const invalid = selectedAssets.value.filter(
-        (p) => !isProductActive(p) || hasActiveCustodian(p)
-      )
-      if (invalid.length) {
-        selectedAssets.value = selectedAssets.value.filter(
-          (p) => isProductActive(p) && !hasActiveCustodian(p)
-        )
-        error.value = 'Se retiraron de la selección los bienes inactivos o que ya tienen custodio activo.'
-      }
-    } else if (newMode === 'descargo') {
-      const invalid = selectedAssets.value.filter(
-        (p) => !isProductActive(p) || !hasDescargableCustodian(p)
-      )
-      if (invalid.length) {
-        selectedAssets.value = selectedAssets.value.filter(
-          (p) => isProductActive(p) && hasDescargableCustodian(p)
-        )
-        error.value = 'Se retiraron de la selección los bienes inactivos o sin custodio activo.'
-      }
-      if (hasMixedDescargoCustodians.value) {
-        selectedAssets.value = []
-        error.value = 'Se limpió la selección porque los bienes en Descargo tenían custodios distintos.'
-      }
-    } else if (newMode === 'cambio_custodio') {
-      const withoutCustodian = selectedAssets.value.filter((p) => !getCustodianId(p))
-      if (withoutCustodian.length) {
-        selectedAssets.value = selectedAssets.value.filter((p) => Boolean(getCustodianId(p)))
-      }
-      if (hasMixedCambioCustodians.value) {
-        selectedAssets.value = []
-        error.value = 'Se limpió la selección porque los bienes tenían custodios distintos.'
-      }
-    }
-    await searchProducts()
-    syncOriginFromSelection()
+watch(primaryAsset, (asset, prev) => {
+  if (isCharacteristics.value && asset && asset.id !== prev?.id) {
+    hydrateCharFormFromAsset(asset)
   }
 })
+
+watch(mode, (newMode) => {
+  error.value = ''
+  success.value = ''
+
+  if (newMode === 'characteristics') {
+    selectedProductIds.value = selectedProductIds.value.slice(0, 1)
+    if (primaryAsset.value) {
+      hydrateCharFormFromAsset(primaryAsset.value)
+    }
+  }
+})
+
+const changedCharacteristics = computed(() => {
+  const asset = primaryAsset.value
+  if (!asset) return []
+
+  const fields = [
+    ['brand', 'Marca'],
+    ['model', 'Modelo'],
+    ['serial_number', 'N° Serie'],
+    ['color', 'Color'],
+    ['condition', 'Condición'],
+  ]
+
+  return fields
+    .filter(([key]) => String(charForm.value[key] ?? '').trim() !== String(asset[key] ?? '').trim())
+    .map(([key, label]) => ({
+      key,
+      label,
+      from: asset[key] || '-',
+      to: String(charForm.value[key] ?? '').trim() || '-',
+    }))
+})
+
+const fetchEmployees = async () => {
+  try {
+    const { data } = await api.get('/catalogs/employees', { params: { per_page: 200 } })
+    employees.value = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : [])
+  } catch {
+    employees.value = []
+  }
+}
+
+const fetchProducts = async () => {
+  loadingProducts.value = true
+  try {
+    const params = { per_page: 25, only_active: 1 }
+    if (productSearch.value.trim()) params.search = productSearch.value.trim()
+    const { data } = await api.get('/products', { params })
+    const list = Array.isArray(data?.data) ? data.data : []
+    products.value = list
+    for (const item of list) {
+      selectedProductsMap.value[item.id] = { ...selectedProductsMap.value[item.id], ...item }
+    }
+  } catch (e) {
+    error.value = e.response?.data?.message || 'No se pudieron cargar los bienes.'
+  } finally {
+    loadingProducts.value = false
+  }
+}
+
+const loadInitialProductFromQuery = async (productId) => {
+  const id = Number(productId)
+  if (!id) return
+  try {
+    const { data } = await api.get(`/products/${id}`)
+    const asset = data?.data && typeof data.data === 'object' ? data.data : data
+    if (asset?.id) {
+      selectedProductsMap.value[asset.id] = asset
+      selectedProductIds.value = [asset.id]
+      hydrateCharFormFromAsset(asset)
+    }
+  } catch {
+    // Si no existe, se ignora y el usuario puede buscarlo
+  }
+}
+
+const toggleProductSelection = (asset) => {
+  selectedProductsMap.value[asset.id] = { ...selectedProductsMap.value[asset.id], ...asset }
+
+  if (isCharacteristics.value) {
+    selectedProductIds.value = selectedProductIds.value[0] === asset.id ? [] : [asset.id]
+    if (selectedProductIds.value.length === 1) {
+      hydrateCharFormFromAsset(asset)
+    }
+    return
+  }
+
+  const idx = selectedProductIds.value.indexOf(asset.id)
+  if (idx >= 0) {
+    selectedProductIds.value.splice(idx, 1)
+  } else {
+    selectedProductIds.value.push(asset.id)
+  }
+}
+
+const buildCharacteristicsPayload = () => {
+  const payload = {}
+  const asset = primaryAsset.value
+
+  for (const key of ['brand', 'model', 'serial_number', 'color', 'condition']) {
+    const val = String(charForm.value[key] ?? '').trim()
+    const current = String(asset?.[key] ?? '').trim()
+    if (val !== '' && val !== current) {
+      payload[key] = val
+    }
+  }
+
+  if (String(charForm.value.notes ?? '').trim() !== '') {
+    payload.notes = String(charForm.value.notes).trim()
+  }
+
+  return payload
+}
+
+const submitTransaction = async () => {
+  error.value = ''
+  success.value = ''
+
+  if (!form.value.reason.trim()) {
+    error.value = 'El motivo (reason) es obligatorio.'
+    return
+  }
+
+  if (mode.value === 'characteristics') {
+    if (!primaryAsset.value) {
+      error.value = 'Debes seleccionar exactamente 1 bien para cambiar sus características.'
+      return
+    }
+
+    const characteristics = buildCharacteristicsPayload()
+    if (!Object.keys(characteristics).length) {
+      error.value = 'Modifica al menos una característica o agrega observaciones antes de registrar.'
+      return
+    }
+
+    submitting.value = true
+    try {
+      const payload = {
+        transaction_date: form.value.transaction_date,
+        reason: form.value.reason.trim(),
+        notes: form.value.notes.trim() || null,
+        product_ids: [primaryAsset.value.id],
+        characteristics,
+      }
+
+      const { data } = await api.post('/transactions/cambio-caracteristicas', payload)
+      success.value = data?.message || 'Cambio de características registrado correctamente.'
+      setTimeout(() => router.push('/transactions'), 700)
+    } catch (e) {
+      error.value = e.response?.data?.message || 'No se pudo registrar la transacción.'
+    } finally {
+      submitting.value = false
+    }
+    return
+  }
+
+  if (!selectedProductIds.value.length && mode.value !== 'ingreso') {
+    error.value = 'Selecciona al menos un bien.'
+    return
+  }
+
+  submitting.value = true
+  try {
+    if (mode.value === 'encargo') {
+      const { data } = await api.post('/transactions/encargos', {
+        transaction_date: form.value.transaction_date,
+        reason: form.value.reason.trim(),
+        notes: form.value.notes.trim() || null,
+        origin_employee_id: form.value.origin_employee_id || null,
+        destination_employee_id: form.value.destination_employee_id || null,
+        product_ids: selectedProductIds.value,
+      })
+      success.value = data?.message || 'Encargo registrado correctamente.'
+    } else if (mode.value === 'descargo') {
+      const { data } = await api.post('/transactions/descargos', {
+        transaction_date: form.value.transaction_date,
+        reason: form.value.reason.trim(),
+        notes: form.value.notes.trim() || null,
+        origin_employee_id: form.value.origin_employee_id || null,
+        product_ids: selectedProductIds.value,
+      })
+      success.value = data?.message || 'Descargo registrado correctamente.'
+    } else if (mode.value === 'cambio_custodio') {
+      const { data } = await api.post('/transactions/cambios-custodio', {
+        transaction_date: form.value.transaction_date,
+        reason: form.value.reason.trim(),
+        notes: form.value.notes.trim() || null,
+        origin_employee_id: form.value.origin_employee_id || null,
+        destination_employee_id: form.value.destination_employee_id || null,
+        product_ids: selectedProductIds.value,
+      })
+      success.value = data?.message || 'Cambio de custodio registrado correctamente.'
+    } else if (mode.value === 'ajuste') {
+      const { data } = await api.post('/transactions/ajustes', {
+        transaction_date: form.value.transaction_date,
+        reason: form.value.reason.trim(),
+        notes: form.value.notes.trim() || null,
+        product_ids: selectedProductIds.value,
+      })
+      success.value = data?.message || 'Ajuste registrado correctamente.'
+    } else {
+      const { data } = await api.post('/transactions/ingresos', {
+        transaction_date: form.value.transaction_date,
+        reason: form.value.reason.trim(),
+        notes: form.value.notes.trim() || null,
+        destination_employee_id: form.value.destination_employee_id || null,
+        esbye_code: form.value.esbye_code.trim() || null,
+        description: form.value.description.trim() || null,
+        price_in: form.value.price_in || null,
+        brand: form.value.brand.trim() || null,
+        model: form.value.model.trim() || null,
+        serial_number: form.value.serial_number.trim() || null,
+        color: form.value.color.trim() || null,
+        condition: form.value.condition,
+      })
+      success.value = data?.message || 'Ingreso registrado correctamente.'
+    }
+
+    setTimeout(() => router.push('/transactions'), 700)
+  } catch (e) {
+    error.value = e.response?.data?.message || 'No se pudo registrar la transacción.'
+  } finally {
+    submitting.value = false
+  }
+}
 
 onMounted(async () => {
-  await loadCatalogs()
-
-  const queryMode = String(route.query.mode || '')
-  if (endpointByMode[queryMode]) {
-    form.value.mode = queryMode
+  const queryType = String(route.query.type || route.query.mode || '').toLowerCase()
+  if (MODES.some((m) => m.key === queryType)) {
+    mode.value = queryType
   }
 
-  if (form.value.mode === 'ingreso') {
-    if (!ingresoItems.value.length) addIngresoItem()
-  } else {
-    await searchProducts()
-    if (route.query.product_id) {
-      const found = assetResults.value.find((p) => String(p.id) === String(route.query.product_id))
-      if (found) {
-        if (form.value.mode === 'ajuste' && !isProductActive(found)) {
-          error.value = 'El bien seleccionado está inactivo y no puede ajustarse.'
-        } else if (form.value.mode === 'encargo' && (!isProductActive(found) || hasActiveCustodian(found))) {
-          error.value = 'El bien seleccionado está inactivo o ya tiene custodio activo; no puede encargarse directamente.'
-        } else if (form.value.mode === 'descargo' && (!isProductActive(found) || !hasDescargableCustodian(found))) {
-          error.value = 'El bien seleccionado está inactivo o no tiene custodio activo para descargar.'
-        } else if (form.value.mode === 'cambio_custodio' && !getCustodianId(found)) {
-          error.value = 'El bien seleccionado no tiene custodio actual para cambio de custodio.'
-        } else {
-          selectedAssets.value = [found]
-          syncOriginFromSelection()
-        }
-      }
-    }
+  await Promise.all([fetchEmployees(), fetchProducts()])
+
+  if (route.query.product_id) {
+    await loadInitialProductFromQuery(route.query.product_id)
   }
 })
 </script>
@@ -684,394 +353,290 @@ onMounted(async () => {
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-lg font-bold text-slate-900">Nueva Transacción</h1>
-        <p class="text-xs text-slate-500">Formulario dedicado para registro de movimientos y selección de bienes</p>
+        <p class="text-xs text-slate-500">
+          {{
+            isCharacteristics
+              ? 'Actualización de características de 1 solo bien (sin modificar custodios)'
+              : 'Formulario dedicado para registro de movimientos y selección de bienes'
+          }}
+        </p>
       </div>
-      <router-link
-        :to="{ name: 'transactions' }"
-        class="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+      <button
+        type="button"
+        @click="router.push('/transactions')"
+        class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
       >
         ← Volver al historial
-      </router-link>
-    </div>
-
-    <div class="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
-      <button
-        v-for="tab in modeTabs"
-        :key="tab.key"
-        type="button"
-        @click="form.mode = tab.key"
-        class="px-3 py-1.5 rounded-lg text-xs font-semibold transition"
-        :class="form.mode === tab.key ? 'bg-indigo-600 text-white' : 'bg-white text-slate-600 border border-slate-200'"
-      >
-        {{ tab.label }}
       </button>
     </div>
 
-    <div v-if="catalogWarning" class="p-3 rounded-lg bg-amber-50 text-amber-800 text-xs">{{ catalogWarning }}</div>
-    <div v-if="originCustodianConflict" class="p-3 rounded-lg bg-amber-50 text-amber-900 text-xs">
-      Los bienes seleccionados tienen custodios anteriores distintos; se tomó el primero como referencia.
+    <!-- Selector de modo -->
+    <div class="flex flex-wrap gap-2">
+      <button
+        v-for="m in MODES"
+        :key="m.key"
+        type="button"
+        @click="mode = m.key"
+        class="rounded-lg px-3 py-1.5 text-xs font-semibold border transition"
+        :class="
+          mode === m.key
+            ? 'bg-indigo-600 text-white border-indigo-600'
+            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+        "
+      >
+        {{ m.label }}
+      </button>
     </div>
-    <div v-if="error" class="p-3 rounded-lg bg-red-50 text-red-700 text-xs">{{ error }}</div>
 
-    <form @submit.prevent="submit" class="bg-white rounded-xl border border-slate-200 p-6 space-y-5 text-xs">
-      <!-- Cabecera general -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+    <div v-if="error" class="rounded-lg bg-red-50 border border-red-200 px-4 py-3 text-xs text-red-700">
+      {{ error }}
+    </div>
+    <div v-if="success" class="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs text-emerald-800">
+      {{ success }}
+    </div>
+
+    <div class="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
+      <!-- Datos generales -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
         <div>
-          <label class="block font-semibold mb-1">Fecha de transacción</label>
-          <input v-model="form.transaction_date" type="date" required class="w-full rounded border border-slate-300 px-3 py-2" />
+          <label class="block font-semibold text-slate-700 mb-1">Fecha de transacción</label>
+          <input
+            v-model="form.transaction_date"
+            type="date"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
         </div>
-        <div class="md:col-span-2">
-          <label class="block font-semibold mb-1">Motivo (reason)</label>
-          <input v-model="form.reason" required placeholder="Ej. Ingreso por acta / Cambio de custodio" class="w-full rounded border border-slate-300 px-3 py-2" />
-        </div>
-      </div>
-
-      <!-- Regla visual de Ingreso -->
-      <div v-if="isIngreso" class="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sky-900">
-        <span class="font-semibold">Regla de Ingreso:</span> al guardar, el bien quedará
-        <span class="font-semibold">sin custodio asignado</span> y
-        <span class="font-semibold">disponible</span> para su posterior encargo.
-      </div>
-
-      <!-- Regla visual de Cambio de custodio -->
-      <div v-if="isCambioCustodio" class="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-indigo-900">
-        <span class="font-semibold">Cambio de custodio:</span> todos los bienes deben pertenecer al
-        <span class="font-semibold">mismo custodio actual</span>. Se aplican sin alterar características como un
-        <span class="font-semibold">descargo implícito del custodio anterior</span> y
-        <span class="font-semibold">encargo al nuevo custodio</span>.
-      </div>
-
-      <!-- Custodios según modo -->
-      <div v-if="isCambioCustodio" class="grid grid-cols-1 md:grid-cols-2 gap-3">
         <div>
-          <label class="block font-semibold mb-1">Custodio anterior (descargo implícito)</label>
-          <select v-model="form.previous_employee_id" required class="w-full rounded border border-slate-300 px-3 py-2 bg-slate-50">
-            <option value="">-- Seleccionar --</option>
-            <option v-for="e in employees" :key="e.id" :value="e.id">{{ formatEmployee(e) }}</option>
+          <label class="block font-semibold text-slate-700 mb-1">Motivo (reason)</label>
+          <input
+            v-model="form.reason"
+            type="text"
+            placeholder="Ej. Corrección de serie o condición por acta"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+        </div>
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Notas (notes)</label>
+          <input
+            v-model="form.notes"
+            type="text"
+            placeholder="Observaciones adicionales"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2"
+          />
+        </div>
+      </div>
+
+      <!-- Custodios solo cuando aplica (NO en characteristics) -->
+      <div v-if="showCustodianFields" class="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+        <div v-if="mode !== 'encargo'">
+          <label class="block font-semibold text-slate-700 mb-1">Custodio origen / entrega</label>
+          <select
+            v-model="form.origin_employee_id"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white"
+          >
+            <option value="">— Seleccionar funcionario —</option>
+            <option v-for="emp in employees" :key="emp.id" :value="emp.id">
+              {{ formatEmployee(emp) }}
+            </option>
           </select>
         </div>
-        <div>
-          <label class="block font-semibold mb-1">Nuevo custodio (encargo implícito)</label>
-          <select v-model="form.new_employee_id" required class="w-full rounded border border-slate-300 px-3 py-2">
-            <option value="">-- Seleccionar --</option>
-            <option v-for="e in employees" :key="e.id" :value="e.id">{{ formatEmployee(e) }}</option>
-          </select>
-        </div>
-      </div>
-
-      <div v-else-if="isEncargo" class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-          <div class="text-[10px] font-bold uppercase text-slate-500">
-            Custodio anterior (automático)
-          </div>
-          <div class="font-medium text-slate-800 mt-0.5">
-            {{ originEmployee ? formatEmployee(originEmployee) : 'Responsable de Activos Fijos (por defecto)' }}
-          </div>
-          <div class="text-[11px] text-slate-500 mt-0.5">
-            {{ formatDepartmentLocation(originDepartment) }}
-          </div>
-        </div>
-
-        <div>
-          <label class="block font-semibold mb-1">Funcionario a encargar (destino)</label>
-          <select v-model="form.destination_employee_id" required class="w-full rounded border border-slate-300 px-3 py-2">
-            <option value="">-- Seleccionar funcionario --</option>
-            <option v-for="e in employees" :key="e.id" :value="e.id">{{ formatEmployee(e) }}</option>
+        <div v-if="mode !== 'descargo'">
+          <label class="block font-semibold text-slate-700 mb-1">Custodio destino / recibe</label>
+          <select
+            v-model="form.destination_employee_id"
+            class="w-full rounded-lg border border-slate-300 px-3 py-2 bg-white"
+          >
+            <option value="">— Seleccionar funcionario —</option>
+            <option v-for="emp in employees" :key="emp.id" :value="emp.id">
+              {{ formatEmployee(emp) }}
+            </option>
           </select>
         </div>
       </div>
 
-      <div v-else-if="isDescargo" class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-          <div class="text-[10px] font-bold uppercase text-slate-500">
-            Custodio actual a descargar (automático)
-          </div>
-          <div class="font-medium text-slate-800 mt-0.5">
-            {{ originEmployee ? formatEmployee(originEmployee) : 'Selecciona un bien con custodio activo' }}
-          </div>
-          <div class="text-[11px] text-slate-500 mt-0.5">
-            {{ formatDepartmentLocation(originDepartment) }}
-          </div>
-        </div>
-
-        <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2">
-          <div class="text-[10px] font-bold uppercase text-emerald-700">
-            Estado resultante del bien
-          </div>
-          <div class="font-medium text-emerald-900 mt-0.5">
-            Sin custodio activo · Habilitado para nuevo encargo
-          </div>
-          <div class="text-[11px] text-emerald-700 mt-0.5">
-            Solo se permiten bienes pertenecientes al mismo custodio actual.
-          </div>
-        </div>
+      <!-- Campos de ingreso -->
+      <div v-if="mode === 'ingreso'" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+        <input v-model="form.esbye_code" placeholder="Código ESBYE" class="rounded-lg border border-slate-300 px-3 py-2" />
+        <input v-model="form.description" placeholder="Descripción del bien" class="rounded-lg border border-slate-300 px-3 py-2 sm:col-span-2" />
+        <input v-model="form.price_in" type="number" step="0.01" placeholder="Valor ingreso ($)" class="rounded-lg border border-slate-300 px-3 py-2" />
+        <input v-model="form.brand" placeholder="Marca" class="rounded-lg border border-slate-300 px-3 py-2" />
+        <input v-model="form.model" placeholder="Modelo" class="rounded-lg border border-slate-300 px-3 py-2" />
+        <input v-model="form.serial_number" placeholder="N° Serie" class="rounded-lg border border-slate-300 px-3 py-2" />
+        <input v-model="form.color" placeholder="Color" class="rounded-lg border border-slate-300 px-3 py-2" />
       </div>
 
-      <div v-else class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div>
-          <label class="block font-semibold mb-1">
-            {{ isIngreso ? 'Funcionario que entrega (EOD origen)' : 'Custodio origen / entrega' }}
+      <!-- Selector de bienes -->
+      <div v-if="mode !== 'ingreso'" class="space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="text-xs font-semibold text-slate-700">
+            {{
+              isCharacteristics
+                ? 'Busca y selecciona 1 bien para actualizar'
+                : 'Busca y selecciona los bienes'
+            }}
+            <span class="ml-1 text-indigo-700">
+              ({{ isCharacteristics ? (primaryAsset ? '1 seleccionado' : '0 seleccionados') : `${selectedProductIds.length} seleccionados` }})
+            </span>
           </label>
-          <select v-model="form.origin_employee_id" class="w-full rounded border border-slate-300 px-3 py-2">
-            <option value="">-- Seleccionar funcionario --</option>
-            <option v-for="e in employees" :key="e.id" :value="e.id">{{ formatEmployee(e) }}</option>
-          </select>
+          <div class="flex gap-2">
+            <input
+              v-model="productSearch"
+              type="text"
+              @keyup.enter="fetchProducts"
+              placeholder="Código ESBYE, serie, marca o modelo..."
+              class="rounded-lg border border-slate-300 px-3 py-1.5 text-xs w-64"
+            />
+            <button
+              type="button"
+              @click="fetchProducts"
+              class="rounded-lg bg-slate-900 text-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-800"
+            >
+              Buscar
+            </button>
+          </div>
         </div>
-        <div>
-          <label class="block font-semibold mb-1">
-            {{ isIngreso ? 'Funcionario que recibe (EOD destino)' : 'Custodio destino / recibe' }}
+
+        <div class="max-h-56 overflow-y-auto rounded-lg border border-slate-200 divide-y divide-slate-100 text-xs">
+          <div v-if="loadingProducts" class="p-4 text-center text-slate-400">Buscando bienes...</div>
+          <div v-else-if="!products.length" class="p-4 text-center text-slate-400">Sin bienes encontrados.</div>
+          <label
+            v-for="asset in products"
+            :key="asset.id"
+            class="flex items-center justify-between gap-3 p-3 cursor-pointer hover:bg-slate-50"
+            :class="isCharacteristics && primaryAsset?.id === asset.id ? 'bg-indigo-50/70' : ''"
+          >
+            <div class="flex items-start gap-2.5">
+              <input
+                :type="isCharacteristics ? 'radio' : 'checkbox'"
+                :name="isCharacteristics ? 'characteristic_asset' : undefined"
+                :checked="isCharacteristics ? primaryAsset?.id === asset.id : selectedProductIds.includes(asset.id)"
+                @change="toggleProductSelection(asset)"
+                class="mt-0.5 border-slate-300 text-indigo-600"
+              />
+              <div>
+                <div class="font-semibold text-slate-900">
+                  <span class="font-mono text-indigo-700 mr-1.5">{{ asset.esbye_code || `#${asset.id}` }}</span>
+                  {{ asset.description }}
+                </div>
+                <div class="text-[11px] text-slate-500">
+                  {{ [asset.serial_number, asset.brand, asset.model, asset.color, asset.condition].filter(Boolean).join(' · ') || '-' }}
+                </div>
+              </div>
+            </div>
+            <div class="text-right text-[11px] text-slate-600 shrink-0">
+              <div>{{ formatCustodian(asset) }}</div>
+              <div class="text-slate-400">{{ formatDepartment(asset) }}</div>
+            </div>
           </label>
-          <select v-model="form.destination_employee_id" class="w-full rounded border border-slate-300 px-3 py-2">
-            <option value="">-- Seleccionar funcionario --</option>
-            <option v-for="e in employees" :key="e.id" :value="e.id">{{ formatEmployee(e) }}</option>
-          </select>
         </div>
       </div>
 
-      <!-- Departamentos y ubicaciones derivados automáticamente del funcionario -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-          <div class="text-[10px] font-bold uppercase text-slate-500">
-            {{ isIngreso ? 'Departamento origen (automático)' : 'Departamento origen (custodio anterior)' }}
+      <!-- Panel dedicado: CAMBIO DE CARACTERÍSTICAS (1 solo bien) -->
+      <section
+        v-if="isCharacteristics"
+        class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-4 text-xs"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">Características a actualizar</h2>
+            <p class="text-[11px] text-slate-600">
+              Edición restringida a un solo bien; los custodios actuales no se modifican.
+            </p>
           </div>
-          <div class="font-medium text-slate-800 mt-0.5">
-            {{ formatDepartmentLocation(originDepartment) }}
-          </div>
-        </div>
-
-        <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-          <div class="text-[10px] font-bold uppercase text-slate-500">
-            {{ isAjuste ? 'Departamento destino (EOD externa)' : 'Ubicación / Departamento destino' }}
-          </div>
-          <div class="font-medium text-slate-800 mt-0.5">
-            {{ isDescargo ? 'Habilitado / Disponible (sin custodio)' : formatDepartmentLocation(destinationDepartment) }}
-          </div>
-        </div>
-
-        <div>
-          <label class="block font-semibold mb-1">Notas (notes)</label>
-          <input v-model="form.notes" placeholder="Observaciones adicionales" class="w-full rounded border border-slate-300 px-3 py-2" />
-        </div>
-      </div>
-
-      <!-- INGRESO: creación de bienes nuevos con etiquetas explícitas -->
-      <div v-if="isIngreso" class="border-t pt-4 space-y-3">
-        <div class="flex items-center justify-between">
-          <h2 class="font-bold text-slate-900">Bienes a crear ({{ ingresoItems.length }})</h2>
-          <button type="button" @click="addIngresoItem" class="rounded bg-slate-800 text-white px-3 py-1.5 text-[11px] font-semibold">
-            + Agregar bien
+          <button
+            v-if="primaryAsset"
+            type="button"
+            @click="hydrateCharFormFromAsset(primaryAsset)"
+            class="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+          >
+            Restablecer valores actuales
           </button>
         </div>
 
-        <div
-          v-for="(row, idx) in ingresoItems"
-          :key="idx"
-          class="space-y-3 p-4 rounded-lg bg-slate-50 border border-slate-200"
-        >
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-bold uppercase text-slate-600">Ítem #{{ idx + 1 }}</span>
-            <button
-              v-if="ingresoItems.length > 1"
-              type="button"
-              @click="removeIngresoItem(idx)"
-              class="rounded border border-red-200 bg-white text-red-600 px-2.5 py-1 text-[11px] hover:bg-red-50"
-            >
-              Quitar ítem
-            </button>
+        <div v-if="!primaryAsset" class="rounded-lg border border-dashed border-indigo-300 bg-white p-4 text-center text-slate-500">
+          Selecciona un bien de la lista para cargar sus características actuales.
+        </div>
+
+        <template v-else>
+          <div class="rounded-lg border border-slate-200 bg-white p-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span class="font-mono font-bold text-indigo-700">{{ primaryAsset.esbye_code }}</span>
+              <span class="ml-2 font-semibold text-slate-900">{{ primaryAsset.description }}</span>
+            </div>
+            <div class="text-[11px] text-slate-500">
+              Custodio actual (sin cambios): <strong class="text-slate-700">{{ formatCustodian(primaryAsset) }}</strong>
+            </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Categoría</label>
-              <select v-model="row.category_id" required class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white">
-                <option value="" disabled>-- Seleccionar categoría --</option>
-                <option v-for="c in categories" :key="c.id" :value="c.id">{{ categoryLabel(c) }}</option>
-              </select>
+              <label class="block font-semibold text-slate-700 mb-1">Marca</label>
+              <input v-model="charForm.brand" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Código ESBYE</label>
-              <input v-model="row.esbye_code" required placeholder="Ej. ESBYE-2026-0010" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
-            </div>
-            <div class="sm:col-span-2">
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Descripción del bien</label>
-              <input v-model="row.description" required placeholder="Ej. Computador portátil HP" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
+              <label class="block font-semibold text-slate-700 mb-1">Modelo</label>
+              <input v-model="charForm.model" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Serie (serial_number)</label>
-              <input v-model="row.serial_number" placeholder="N° de serie" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
+              <label class="block font-semibold text-slate-700 mb-1">N° de Serie</label>
+              <input v-model="charForm.serial_number" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Marca (brand)</label>
-              <input v-model="row.brand" placeholder="Marca" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
+              <label class="block font-semibold text-slate-700 mb-1">Color</label>
+              <input v-model="charForm.color" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2" />
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Modelo (model)</label>
-              <input v-model="row.model" placeholder="Modelo" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Color</label>
-              <input v-model="row.color" placeholder="Color" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
-            </div>
-            <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Condición</label>
-              <select v-model="row.condition" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white">
+              <label class="block font-semibold text-slate-700 mb-1">Condición</label>
+              <select v-model="charForm.condition" class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2">
                 <option value="BUENO">BUENO</option>
                 <option value="REGULAR">REGULAR</option>
                 <option value="MALO">MALO</option>
               </select>
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Precio ingreso</label>
-              <input v-model.number="row.price_in" type="number" step="0.01" min="0" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
-            </div>
-            <div class="sm:col-span-2">
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Observaciones del bien</label>
-              <input v-model="row.notes" placeholder="Opcional" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- FLUJOS SOBRE BIENES EXISTENTES -->
-      <div v-else class="border-t pt-4 space-y-3">
-        <div class="text-[11px] text-slate-600">
-          <template v-if="isDescargo">
-            Mostrando solo bienes activos; todos los bienes seleccionados en un Descargo deben pertenecer al mismo custodio actual.
-          </template>
-          <template v-else-if="isCambioCustodio">
-            Selecciona bienes que pertenezcan todos al mismo custodio actual.
-          </template>
-          <template v-else-if="isEncargo">
-            Mostrando solo bienes activos; selecciona bienes sin custodio activo para encargar.
-          </template>
-          <template v-else>
-            Busca y selecciona los bienes para este movimiento.
-          </template>
-        </div>
-
-        <div class="flex gap-2">
-          <input
-            v-model="assetSearch"
-            @keyup.enter.prevent="searchProducts"
-            placeholder="Buscar por código ESBYE, serie, marca o modelo..."
-            class="flex-1 rounded border border-slate-300 px-3 py-2"
-          />
-          <button
-            type="button"
-            @click="searchProducts"
-            :disabled="searchingAssets"
-            class="rounded bg-slate-900 px-4 py-2 text-white font-semibold disabled:opacity-50"
-          >
-            {{ searchingAssets ? 'Buscando...' : 'Buscar' }}
-          </button>
-        </div>
-
-        <div class="border border-slate-200 rounded-lg divide-y max-h-72 overflow-y-auto">
-          <div v-if="!visibleAssetResults.length" class="p-4 text-center text-slate-400">
-            No hay bienes para mostrar con este filtro.
-          </div>
-          <label
-            v-for="p in visibleAssetResults"
-            :key="p.id"
-            class="flex items-center justify-between gap-3 px-3 py-2.5 transition"
-            :class="[
-              isSelected(p.id) ? 'bg-indigo-50/70' : 'hover:bg-slate-50',
-              isAssetDisabled(p) && !isSelected(p.id) ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
-            ]"
-          >
-            <div class="flex items-center gap-2.5 min-w-0">
+              <label class="block font-semibold text-slate-700 mb-1">Observaciones del cambio</label>
               <input
-                type="checkbox"
-                :checked="isSelected(p.id)"
-                :disabled="isAssetDisabled(p) && !isSelected(p.id)"
-                @change="toggleAsset(p)"
+                v-model="charForm.notes"
+                placeholder="Opcional"
+                class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
               />
-              <span class="font-mono font-semibold text-slate-800 whitespace-nowrap">
-                {{ p.esbye_code || p.code || `#${p.id}` }}
-              </span>
-              <span class="truncate text-slate-700">{{ p.description || p.name || '-' }}</span>
-              <span
-                v-if="hasActiveCustodian(p)"
-                class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-semibold whitespace-nowrap"
-              >
-                Custodio: {{ formatEmployee(extractCurrentCustodian(p)) }}
-              </span>
-              <span
-                v-else
-                class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold whitespace-nowrap"
-              >
-                Sin custodio activo
-              </span>
             </div>
-            <div class="text-[11px] text-slate-400 whitespace-nowrap">
-              {{ [p.serial_number, p.brand, p.model].filter(Boolean).join(' - ') || '-' }}
+          </div>
+
+          <div v-if="changedCharacteristics.length" class="rounded-lg border border-indigo-200 bg-white p-3">
+            <div class="font-semibold text-indigo-900 mb-1.5">
+              Cambios detectados ({{ changedCharacteristics.length }})
             </div>
-          </label>
-        </div>
+            <ul class="space-y-1 text-slate-700">
+              <li v-for="c in changedCharacteristics" :key="c.key">
+                <span class="font-semibold">{{ c.label }}:</span>
+                <span class="text-slate-500 line-through mr-1">{{ c.from }}</span>
+                →
+                <span class="font-semibold text-indigo-700 ml-1">{{ c.to }}</span>
+              </li>
+            </ul>
+          </div>
+        </template>
+      </section>
 
-        <!-- Chips de bienes seleccionados -->
-        <div v-if="selectedAssets.length" class="flex flex-wrap gap-2 pt-1">
-          <button
-            v-for="p in selectedAssets"
-            :key="p.id"
-            type="button"
-            @click="toggleAsset(p)"
-            class="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 text-[11px] text-indigo-800 hover:bg-indigo-100"
-          >
-            <span>{{ p.esbye_code || p.code || p.id }} · {{ p.description || p.name || '' }}</span>
-            <span class="font-bold">×</span>
-          </button>
-        </div>
-
-        <!-- Campos adicionales para Cambio de características -->
-        <div v-if="isCambioCaracteristicas" class="border-t pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nueva marca</label>
-            <input v-model="form.characteristics.brand" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nuevo modelo</label>
-            <input v-model="form.characteristics.model" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nueva serie</label>
-            <input v-model="form.characteristics.serial_number" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nuevo color</label>
-            <input v-model="form.characteristics.color" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nueva condición</label>
-            <select v-model="form.characteristics.condition" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white">
-              <option value="BUENO">BUENO</option>
-              <option value="REGULAR">REGULAR</option>
-              <option value="MALO">MALO</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Notas de cambio</label>
-            <input v-model="form.characteristics.notes" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
-          </div>
-        </div>
-      </div>
-
-      <!-- Botones finales -->
-      <div class="flex justify-end gap-2 border-t pt-4">
-        <router-link
-          :to="{ name: 'transactions' }"
-          class="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+      <!-- Acciones -->
+      <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+        <button
+          type="button"
+          @click="router.push('/transactions')"
+          class="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
         >
           Cancelar
-        </router-link>
+        </button>
         <button
-          type="submit"
-          :disabled="saving"
-          class="rounded-lg bg-indigo-600 px-5 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          type="button"
+          :disabled="submitting"
+          @click="submitTransaction"
+          class="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
         >
-          {{ saving ? 'Registrando...' : 'Registrar Transacción' }}
+          {{ submitting ? 'Registrando...' : 'Registrar Transacción' }}
         </button>
       </div>
-    </form>
+    </div>
   </div>
 </template>

@@ -153,10 +153,7 @@ onMounted(fetchTransactions)
           </tr>
         </thead>
         <tbody>
-          <tr v-if="loading">
-            <td colspan="9" class="p-6 text-center text-slate-400">Cargando transacciones...</td>
-          </tr>
-          <tr v-else-if="!transactions.length">
+          <tr v-if="!loading && !transactions.length">
             <td colspan="9" class="p-6 text-center text-slate-400">Sin transacciones registradas.</td>
           </tr>
           <tr v-for="tx in transactions" :key="tx.id" class="border-b border-slate-100 hover:bg-slate-50">

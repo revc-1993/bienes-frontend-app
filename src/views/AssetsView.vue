@@ -11,7 +11,7 @@ const esbyeFilter = ref('')
 const loading = ref(false)
 const error = ref('')
 
-// Modal de características y auditoría
+// Modal de características y auditoría (admin / root)
 const selectedAsset = ref(null)
 const audits = ref([])
 const formChar = ref({
@@ -23,6 +23,13 @@ const formChar = ref({
   notes: '',
 })
 const savingChar = ref(false)
+
+// Modal de detalle completo del bien (todos los roles)
+const detailOpen = ref(false)
+const detailLoading = ref(false)
+const detailError = ref('')
+const detailAsset = ref(null)
+const detailAudits = ref([])
 
 const currentRole = computed(() => {
   try {
@@ -40,18 +47,55 @@ const canEditCharacteristicsDirect = computed(() =>
 
 const isActive = (val) => val === true || val === 1 || val === '1' || val === 'true'
 
+const isRegisteredEsbye = (item) =>
+  Boolean(item?.registered_esbye ?? item?.esbye_registered ?? false)
+
 const formatMoney = (val) => {
   const num = Number(val)
   if (val === null || val === undefined || val === '' || Number.isNaN(num)) return '-'
   return new Intl.NumberFormat('es-EC', { style: 'currency', currency: 'USD' }).format(num)
 }
 
+const formatDateTime = (val) => {
+  if (!val) return '-'
+  const d = new Date(val)
+  if (Number.isNaN(d.getTime())) return String(val)
+  return d.toLocaleString('es-EC', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
+
 const formatCustodian = (item) => {
-  const emp = item.current_employee || item.employee
+  const emp = item?.current_employee || item?.employee || item?.custodian
   if (!emp) return 'Sin asignar'
   const fullName = [emp.name, emp.lastname].filter(Boolean).join(' ').trim() || emp.full_name || ''
   return emp.ci ? `${fullName || 'Funcionario'} (${emp.ci})` : (fullName || 'Sin asignar')
 }
+
+const formatDepartment = (item) => {
+  const dept = item?.current_department || item?.department || item?.current_employee?.department
+  if (!dept) return '-'
+  return [dept.name, dept.location].filter(Boolean).join(' — ') || '-'
+}
+
+const formatHierarchy = (item) => {
+  const dept = item?.current_department || item?.department || item?.current_employee?.department
+  const area = dept?.area
+  const eod = area?.eod || item?.eod
+  const parts = [
+    eod?.code ? `EOD ${eod.code}` : eod?.name,
+    area?.name,
+    dept?.name,
+  ].filter(Boolean)
+  return parts.length ? parts.join(' / ') : '-'
+}
+
+const formatStatus = (item) =>
+  item?.status?.name || item?.status?.key || item?.status_name || item?.status || '-'
 
 const fetchAssets = async () => {
   loading.value = true
@@ -68,6 +112,46 @@ const fetchAssets = async () => {
   } finally {
     loading.value = false
   }
+}
+
+const openDetailModal = async (asset) => {
+  detailAsset.value = asset
+  detailAudits.value = []
+  detailError.value = ''
+  detailOpen.value = true
+  detailLoading.value = true
+
+  const [detailRes, auditRes] = await Promise.allSettled([
+    api.get(`/products/${asset.id}`),
+    api.get(`/products/${asset.id}/audits`),
+  ])
+
+  if (detailRes.status === 'fulfilled') {
+    const payload = detailRes.value?.data?.data && typeof detailRes.value.data.data === 'object'
+      ? detailRes.value.data.data
+      : detailRes.value?.data
+    if (payload && typeof payload === 'object' && payload.id) {
+      detailAsset.value = { ...asset, ...payload }
+    }
+  } else if (detailRes.reason?.response?.status && detailRes.reason.response.status !== 404) {
+    detailError.value = 'No se pudieron refrescar todos los campos desde el servidor; se muestran los datos cargados.'
+  }
+
+  if (auditRes.status === 'fulfilled') {
+    const auditPayload = auditRes.value?.data
+    detailAudits.value = Array.isArray(auditPayload?.data)
+      ? auditPayload.data
+      : (Array.isArray(auditPayload) ? auditPayload : [])
+  }
+
+  detailLoading.value = false
+}
+
+const closeDetailModal = () => {
+  detailOpen.value = false
+  detailAsset.value = null
+  detailAudits.value = []
+  detailError.value = ''
 }
 
 const openAssetModal = async (asset) => {
@@ -126,6 +210,7 @@ onMounted(fetchAssets)
         <input
           v-model="search"
           type="text"
+          @keyup.enter="fetchAssets"
           placeholder="Código, serie, descripción..."
           class="rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
         />
@@ -138,6 +223,7 @@ onMounted(fetchAssets)
           <option value="0">Pendientes</option>
         </select>
         <button
+          type="button"
           @click="fetchAssets"
           class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700"
         >
@@ -197,27 +283,210 @@ onMounted(fetchAssets)
               </span>
             </td>
             <td class="p-3 text-right whitespace-nowrap">
-              <button
-                v-if="canEditCharacteristicsDirect"
-                type="button"
-                @click="openAssetModal(item)"
-                class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
-              >
-                Características / Auditoría
-              </button>
-              <button
-                v-else
-                type="button"
-                @click="goToTransactionCharacteristics(item)"
-                class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
-                title="Los operadores deben realizar el cambio mediante transacción"
-              >
-                Vía transacción
-              </button>
+              <div class="inline-flex items-center justify-end gap-1.5">
+                <button
+                  v-if="canEditCharacteristicsDirect"
+                  type="button"
+                  @click="openAssetModal(item)"
+                  class="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100"
+                >
+                  Características / Auditoría
+                </button>
+                <button
+                  v-else
+                  type="button"
+                  @click="goToTransactionCharacteristics(item)"
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100"
+                  title="Los operadores deben realizar el cambio mediante transacción"
+                >
+                  Vía transacción
+                </button>
+                <button
+                  type="button"
+                  @click="openDetailModal(item)"
+                  class="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Ver detalles
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>
       </table>
+    </div>
+
+    <!-- Modal de detalle completo del bien -->
+    <div
+      v-if="detailOpen && detailAsset"
+      class="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50"
+      @click.self="closeDetailModal"
+    >
+      <div class="bg-white rounded-xl border border-slate-200 max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-xl text-xs">
+        <div class="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-6 py-4">
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-mono text-sm font-bold text-indigo-700">
+                {{ detailAsset.esbye_code || detailAsset.code_esbye || `#${detailAsset.id}` }}
+              </span>
+              <span
+                class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                :class="isActive(detailAsset.is_active) ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'"
+              >
+                {{ isActive(detailAsset.is_active) ? 'Activo' : 'Inactivo' }}
+              </span>
+              <span
+                class="px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                :class="isRegisteredEsbye(detailAsset) ? 'bg-sky-100 text-sky-800' : 'bg-amber-100 text-amber-800'"
+              >
+                {{ isRegisteredEsbye(detailAsset) ? 'ESBYE Registrado' : 'ESBYE Pendiente' }}
+              </span>
+            </div>
+            <h2 class="mt-1 text-base font-bold text-slate-900">
+              {{ detailAsset.description || detailAsset.name || 'Detalle del bien' }}
+            </h2>
+          </div>
+          <button
+            type="button"
+            @click="closeDetailModal"
+            class="rounded-lg border border-slate-200 px-2.5 py-1 text-slate-600 hover:bg-slate-100 font-semibold"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div class="p-6 space-y-5">
+          <div v-if="detailLoading" class="rounded-lg bg-slate-50 px-3 py-2 text-slate-500">
+            Consultando información completa del bien...
+          </div>
+          <div v-if="detailError" class="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">
+            {{ detailError }}
+          </div>
+
+          <section class="space-y-2">
+            <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Identificación y características</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">ID interno</div>
+                <div class="mt-0.5 font-mono font-semibold text-slate-900">{{ detailAsset.id }}</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Categoría</div>
+                <div class="mt-0.5 font-medium text-slate-900">
+                  {{ detailAsset.category?.name || detailAsset.category_name || '-' }}
+                </div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Estado operativo</div>
+                <div class="mt-0.5 font-medium text-slate-900">{{ formatStatus(detailAsset) }}</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Serie (serial_number)</div>
+                <div class="mt-0.5 font-mono text-slate-900">
+                  {{ detailAsset.serial_number || detailAsset.serial || '-' }}
+                </div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Marca / Modelo</div>
+                <div class="mt-0.5 text-slate-900">
+                  {{ [detailAsset.brand, detailAsset.model].filter(Boolean).join(' / ') || '-' }}
+                </div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Color / Condición</div>
+                <div class="mt-0.5 text-slate-900">
+                  {{ [detailAsset.color, detailAsset.condition].filter(Boolean).join(' · ') || '-' }}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="space-y-2">
+            <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Custodia y ubicación jerárquica</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Custodio actual</div>
+                <div class="mt-0.5 font-medium text-slate-900">{{ formatCustodian(detailAsset) }}</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Departamento / Ubicación</div>
+                <div class="mt-0.5 font-medium text-slate-900">{{ formatDepartment(detailAsset) }}</div>
+              </div>
+              <div class="sm:col-span-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Jerarquía EOD / Área / Departamento</div>
+                <div class="mt-0.5 font-medium text-slate-900">{{ formatHierarchy(detailAsset) }}</div>
+              </div>
+            </div>
+          </section>
+
+          <section class="space-y-2">
+            <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Valores y registro ESBYE</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Precio ingreso (price_in)</div>
+                <div class="mt-0.5 font-semibold text-slate-900">{{ formatMoney(detailAsset.price_in) }}</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Precio egreso (price_out)</div>
+                <div class="mt-0.5 font-semibold text-slate-900">{{ formatMoney(detailAsset.price_out) }}</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Referencia ESBYE</div>
+                <div class="mt-0.5 font-mono text-slate-900">
+                  {{ detailAsset.esbye_reference || (isRegisteredEsbye(detailAsset) ? 'Registrado' : 'Sin referencia') }}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="space-y-2">
+            <h3 class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Observaciones y auditoría</h3>
+            <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+              <div class="text-[10px] font-semibold uppercase text-slate-500">Notas / Observaciones</div>
+              <div class="mt-0.5 whitespace-pre-wrap text-slate-800">{{ detailAsset.notes || 'Sin observaciones.' }}</div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Creado</div>
+                <div class="mt-0.5 text-slate-800">{{ formatDateTime(detailAsset.created_at) }}</div>
+              </div>
+              <div class="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <div class="text-[10px] font-semibold uppercase text-slate-500">Última actualización</div>
+                <div class="mt-0.5 text-slate-800">{{ formatDateTime(detailAsset.updated_at) }}</div>
+              </div>
+            </div>
+
+            <div class="pt-1">
+              <div class="text-[10px] font-semibold uppercase text-slate-500 mb-1.5">Historial de auditoría</div>
+              <div v-if="!detailAudits.length" class="rounded-lg border border-slate-100 bg-slate-50 p-3 text-slate-400">
+                Sin registros de auditoría.
+              </div>
+              <ul v-else class="space-y-1 max-h-40 overflow-y-auto">
+                <li
+                  v-for="(a, idx) in detailAudits"
+                  :key="idx"
+                  class="p-2 rounded bg-slate-50 border border-slate-100 text-slate-700"
+                >
+                  {{ a.field || a.event || 'Cambio' }}
+                  <span v-if="a.old_value || a.new_value" class="text-slate-500">
+                    ({{ a.old_value || '-' }} → {{ a.new_value || '-' }})
+                  </span>
+                  — {{ formatDateTime(a.created_at) }}
+                </li>
+              </ul>
+            </div>
+          </section>
+        </div>
+
+        <div class="flex justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3">
+          <button
+            type="button"
+            @click="closeDetailModal"
+            class="px-4 py-2 rounded-lg bg-slate-900 text-white font-semibold hover:bg-slate-800"
+          >
+            Cerrar
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Modal de características y auditoría (solo admin / root) -->
