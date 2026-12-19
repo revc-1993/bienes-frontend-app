@@ -7,6 +7,7 @@ import DashboardView from '../views/DashboardView.vue'
 import AssetsView from '../views/AssetsView.vue'
 import TransactionsView from '../views/TransactionsView.vue'
 import EsbyeView from '../views/EsbyeView.vue'
+import ReportsView from '../views/ReportsView.vue'
 import CatalogsView from '../views/CatalogsView.vue'
 import UsersAdminView from '../views/UsersAdminView.vue'
 import SettingsView from '../views/SettingsView.vue'
@@ -28,7 +29,7 @@ const routes = [
         component: () => import('../views/TransactionCreateView.vue'),
       },
       { path: 'esbye', name: 'esbye', component: EsbyeView },
-      { path: 'reports', name: 'reports', component: TransactionsView },
+      { path: 'reports', name: 'reports', component: ReportsView },
       {
         path: 'catalogs/:section?',
         name: 'catalogs',
