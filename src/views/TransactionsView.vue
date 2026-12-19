@@ -9,6 +9,7 @@ const transactions = ref([])
 const loading = ref(false)
 const error = ref('')
 const success = ref('')
+const downloadingKey = ref('')
 
 // Filtros rápidos
 const search = ref('')
@@ -18,6 +19,23 @@ const formatEmployee = (emp) => {
   if (!emp) return '-'
   const fullName = [emp.name, emp.lastname].filter(Boolean).join(' ').trim() || emp.full_name || ''
   return emp.ci ? `${fullName || 'Funcionario'} (${emp.ci})` : (fullName || '-')
+}
+
+const getTypeLabel = (tx) =>
+  tx?.transaction_type?.name ||
+  tx?.transactionType?.name ||
+  tx?.transaction_type?.code ||
+  tx?.transactionType?.code ||
+  '-'
+
+const isCambioCustodioTx = (tx) => {
+  const typeName = String(getTypeLabel(tx)).toLowerCase()
+  const docNum = String(tx?.document_number || '').toUpperCase()
+  return (
+    typeName.includes('cambio de custodio') ||
+    docNum.startsWith('CC-') ||
+    docNum.endsWith('-CC')
+  )
 }
 
 const fetchTransactions = async () => {
@@ -44,22 +62,32 @@ const goToNewTransaction = (mode = 'ingreso') => {
   })
 }
 
-const downloadPdf = async (tx) => {
+const downloadPdf = async (tx, type = null) => {
   error.value = ''
+  const key = `${tx.id}-${type || 'default'}`
+  downloadingKey.value = key
+
   try {
+    const params = type ? { type } : {}
     const response = await api.get(`/transactions/${tx.id}/pdf`, {
+      params,
       responseType: 'blob',
     })
+
     const url = window.URL.createObjectURL(new Blob([response.data], { type: 'application/pdf' }))
     const link = document.createElement('a')
+    const base = tx.document_number || tx.id
+    const suffix = type ? `-${type.toUpperCase()}` : ''
     link.href = url
-    link.setAttribute('download', `acta-${tx.document_number || tx.id}.pdf`)
+    link.setAttribute('download', `acta-${base}${suffix}.pdf`)
     document.body.appendChild(link)
     link.click()
     link.remove()
     window.URL.revokeObjectURL(url)
   } catch (e) {
     error.value = e.response?.data?.message || 'No se pudo descargar el acta PDF.'
+  } finally {
+    downloadingKey.value = ''
   }
 }
 
@@ -90,12 +118,14 @@ onMounted(fetchTransactions)
           <option value="0">Pendientes</option>
         </select>
         <button
+          type="button"
           @click="fetchTransactions"
           class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
         >
           Filtrar
         </button>
         <button
+          type="button"
           @click="goToNewTransaction('ingreso')"
           class="rounded-lg bg-indigo-600 text-white px-4 py-2 text-xs font-semibold hover:bg-indigo-700"
         >
@@ -123,7 +153,10 @@ onMounted(fetchTransactions)
           </tr>
         </thead>
         <tbody>
-          <tr v-if="!loading && !transactions.length">
+          <tr v-if="loading">
+            <td colspan="9" class="p-6 text-center text-slate-400">Cargando transacciones...</td>
+          </tr>
+          <tr v-else-if="!transactions.length">
             <td colspan="9" class="p-6 text-center text-slate-400">Sin transacciones registradas.</td>
           </tr>
           <tr v-for="tx in transactions" :key="tx.id" class="border-b border-slate-100 hover:bg-slate-50">
@@ -131,7 +164,7 @@ onMounted(fetchTransactions)
               {{ tx.document_number }}
             </td>
             <td class="p-3 whitespace-nowrap">
-              {{ tx.transaction_type?.name || tx.transaction_type?.code || '-' }}
+              {{ getTypeLabel(tx) }}
             </td>
             <td class="p-3 whitespace-nowrap">
               {{ tx.transaction_date?.slice(0, 10) || '-' }}
@@ -156,13 +189,36 @@ onMounted(fetchTransactions)
                 {{ tx.registered_esbye ? 'Registrado' : 'Pendiente' }}
               </span>
             </td>
-            <td class="p-3 text-right whitespace-nowrap space-x-1">
-              <button
-                @click="downloadPdf(tx)"
-                class="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-100"
-              >
-                PDF
-              </button>
+            <td class="p-3 text-right whitespace-nowrap">
+              <div class="inline-flex items-center justify-end gap-1.5">
+                <template v-if="isCambioCustodioTx(tx)">
+                  <button
+                    type="button"
+                    :disabled="downloadingKey === `${tx.id}-descargo`"
+                    @click="downloadPdf(tx, 'descargo')"
+                    class="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-medium text-amber-900 transition hover:bg-amber-100 disabled:opacity-50"
+                  >
+                    {{ downloadingKey === `${tx.id}-descargo` ? '...' : 'PDF Desc.' }}
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="downloadingKey === `${tx.id}-encargo`"
+                    @click="downloadPdf(tx, 'encargo')"
+                    class="rounded-md border border-indigo-300 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-800 transition hover:bg-indigo-100 disabled:opacity-50"
+                  >
+                    {{ downloadingKey === `${tx.id}-encargo` ? '...' : 'PDF Enc.' }}
+                  </button>
+                </template>
+                <button
+                  v-else
+                  type="button"
+                  :disabled="downloadingKey === `${tx.id}-default`"
+                  @click="downloadPdf(tx)"
+                  class="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {{ downloadingKey === `${tx.id}-default` ? '...' : 'PDF' }}
+                </button>
+              </div>
             </td>
           </tr>
         </tbody>

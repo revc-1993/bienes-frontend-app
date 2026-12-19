@@ -64,6 +64,7 @@ const isAjuste = computed(() => form.value.mode === 'ajuste')
 const isEncargo = computed(() => form.value.mode === 'encargo')
 const isDescargo = computed(() => form.value.mode === 'descargo')
 const isCambioCustodio = computed(() => form.value.mode === 'cambio_custodio')
+const isCambioCaracteristicas = computed(() => form.value.mode === 'cambio_caracteristicas')
 
 const requiresActiveAssets = computed(
   () => isAjuste.value || isEncargo.value || isDescargo.value
@@ -206,18 +207,25 @@ const isProductActive = (product) => {
 }
 
 const hasActiveCustodian = (product) => {
-  const custodianId = getCustodianId(product)
-  if (!custodianId) return false
-
-  const provManager = findAssetManagerFallback()
-  if (provManager && String(custodianId) === String(provManager.id)) {
-    return false
-  }
-
-  return true
+  if (!product) return false
+  return Boolean(getCustodianId(product))
 }
 
 const hasDescargableCustodian = (product) => hasActiveCustodian(product)
+
+const descargoCustodianIds = computed(() => {
+  const ids = selectedAssets.value
+    .map((p) => getCustodianId(p))
+    .filter((id) => id !== null && id !== undefined && id !== '')
+  return Array.from(new Set(ids.map((id) => String(id))))
+})
+
+const hasMixedDescargoCustodians = computed(() => {
+  if (!isDescargo.value || !selectedAssets.value.length) return false
+  if (descargoCustodianIds.value.length !== 1) return true
+  const commonId = descargoCustodianIds.value[0]
+  return selectedAssets.value.some((p) => String(getCustodianId(p)) !== commonId)
+})
 
 const cambioCustodianIds = computed(() => {
   const ids = selectedAssets.value
@@ -248,7 +256,16 @@ const syncOriginFromSelection = () => {
     return
   }
 
-  if (!isEncargo.value && !isDescargo.value) return
+  if (isDescargo.value) {
+    if (selectedAssets.value.length && !hasMixedDescargoCustodians.value) {
+      form.value.origin_employee_id = descargoCustodianIds.value[0]
+    } else if (!selectedAssets.value.length) {
+      form.value.origin_employee_id = ''
+    }
+    return
+  }
+
+  if (!isEncargo.value) return
 
   if (!selectedAssets.value.length) {
     form.value.origin_employee_id = ''
@@ -256,13 +273,13 @@ const syncOriginFromSelection = () => {
   }
 
   const custodians = selectedAssets.value.map(extractCurrentCustodian).filter(Boolean)
-  const first = custodians[0] || (isEncargo.value ? findAssetManagerFallback() : null)
+  const first = custodians[0] || findAssetManagerFallback()
 
   form.value.origin_employee_id = first?.id ?? ''
 }
 
 const originCustodianConflict = computed(() => {
-  if ((!isEncargo.value && !isDescargo.value) || selectedAssets.value.length < 2) return false
+  if (!isEncargo.value || selectedAssets.value.length < 2) return false
   const ids = new Set(
     selectedAssets.value
       .map((p) => getCustodianId(p))
@@ -368,7 +385,14 @@ const isSelected = (id) => selectedAssets.value.some((p) => p.id === id)
 const isAssetDisabled = (product) => {
   if (isAjuste.value) return !isProductActive(product)
   if (isEncargo.value) return !isProductActive(product) || hasActiveCustodian(product)
-  if (isDescargo.value) return !isProductActive(product) || !hasDescargableCustodian(product)
+  if (isDescargo.value) {
+    if (!isProductActive(product) || !hasDescargableCustodian(product)) return true
+    const custId = getCustodianId(product)
+    if (selectedAssets.value.length && descargoCustodianIds.value.length === 1) {
+      return String(custId) !== descargoCustodianIds.value[0]
+    }
+    return false
+  }
   if (isCambioCustodio.value) {
     const custId = getCustodianId(product)
     if (!custId) return true
@@ -414,13 +438,29 @@ const toggleAsset = (product) => {
     return
   }
 
+  if (isDescargo.value) {
+    const custId = getCustodianId(product)
+    if (
+      selectedAssets.value.length &&
+      descargoCustodianIds.value.length === 1 &&
+      String(custId) !== descargoCustodianIds.value[0]
+    ) {
+      error.value = 'Todos los bienes en un Descargo deben pertenecer al mismo custodio actual.'
+      return
+    }
+  }
+
   if (isCambioCustodio.value) {
     const custId = getCustodianId(product)
     if (!custId) {
       error.value = `El bien ${product.esbye_code || product.code || product.id} no tiene custodio actual para cambio de custodio.`
       return
     }
-    if (selectedAssets.value.length && cambioCustodianIds.value.length === 1 && String(custId) !== cambioCustodianIds.value[0]) {
+    if (
+      selectedAssets.value.length &&
+      cambioCustodianIds.value.length === 1 &&
+      String(custId) !== cambioCustodianIds.value[0]
+    ) {
       error.value = 'Todos los bienes en un Cambio de custodio deben pertenecer al mismo custodio actual.'
       return
     }
@@ -507,13 +547,19 @@ const submit = async () => {
   }
 
   if (isEncargo.value && encargoBlockedAssets.value.length) {
-    error.value = 'Solo se pueden encargar bienes activos sin custodio activo (o a cargo del responsable provincial). Retira los bienes no válidos o usa Cambio de custodio.'
+    error.value = 'Solo se pueden encargar bienes activos sin custodio activo. Retira los bienes no válidos o usa Cambio de custodio.'
     return
   }
 
-  if (isDescargo.value && descargoBlockedAssets.value.length) {
-    error.value = 'Solo se pueden descargar bienes activos que tengan un custodio activo asignado.'
-    return
+  if (isDescargo.value) {
+    if (descargoBlockedAssets.value.length) {
+      error.value = 'Solo se pueden descargar bienes activos que tengan un custodio activo asignado.'
+      return
+    }
+    if (hasMixedDescargoCustodians.value) {
+      error.value = 'No se puede ejecutar Descargo: todos los bienes seleccionados deben pertenecer al mismo custodio actual.'
+      return
+    }
   }
 
   if (isCambioCustodio.value) {
@@ -521,7 +567,11 @@ const submit = async () => {
       error.value = 'No se puede ejecutar Cambio de custodio: todos los bienes seleccionados deben pertenecer al mismo custodio actual.'
       return
     }
-    if (form.value.previous_employee_id && form.value.new_employee_id && String(form.value.previous_employee_id) === String(form.value.new_employee_id)) {
+    if (
+      form.value.previous_employee_id &&
+      form.value.new_employee_id &&
+      String(form.value.previous_employee_id) === String(form.value.new_employee_id)
+    ) {
       error.value = 'El nuevo custodio debe ser distinto al custodio anterior.'
       return
     }
@@ -576,6 +626,10 @@ watch(() => form.value.mode, async (newMode) => {
           (p) => isProductActive(p) && hasDescargableCustodian(p)
         )
         error.value = 'Se retiraron de la selección los bienes inactivos o sin custodio activo.'
+      }
+      if (hasMixedDescargoCustodians.value) {
+        selectedAssets.value = []
+        error.value = 'Se limpió la selección porque los bienes en Descargo tenían custodios distintos.'
       }
     } else if (newMode === 'cambio_custodio') {
       const withoutCustodian = selectedAssets.value.filter((p) => !getCustodianId(p))
@@ -674,9 +728,9 @@ onMounted(async () => {
 
       <!-- Regla visual de Ingreso -->
       <div v-if="isIngreso" class="rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sky-900">
-        <span class="font-semibold">Regla de Ingreso:</span> al guardar, el custodio inicial del bien quedará asignado al
-        <span class="font-semibold">Responsable Provincial de Activos Fijos</span> y el bien permanecerá
-        <span class="font-semibold">libre / disponible</span> para posterior encargo.
+        <span class="font-semibold">Regla de Ingreso:</span> al guardar, el bien quedará
+        <span class="font-semibold">sin custodio asignado</span> y
+        <span class="font-semibold">disponible</span> para su posterior encargo.
       </div>
 
       <!-- Regla visual de Cambio de custodio -->
@@ -748,7 +802,7 @@ onMounted(async () => {
             Sin custodio activo · Habilitado para nuevo encargo
           </div>
           <div class="text-[11px] text-emerald-700 mt-0.5">
-            Se quitará el custodio actual automáticamente al registrar el descargo.
+            Solo se permiten bienes pertenecientes al mismo custodio actual.
           </div>
         </div>
       </div>
@@ -860,119 +914,162 @@ onMounted(async () => {
             </div>
             <div>
               <label class="block text-[11px] font-semibold text-slate-600 mb-1">Condición</label>
-              <input v-model="row.condition" placeholder="BUENO / REGULAR" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
+              <select v-model="row.condition" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white">
+                <option value="BUENO">BUENO</option>
+                <option value="REGULAR">REGULAR</option>
+                <option value="MALO">MALO</option>
+              </select>
             </div>
             <div>
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Valor contable (price_in)</label>
-              <input v-model.number="row.price_in" type="number" step="0.01" min="0" placeholder="0.00" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
+              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Precio ingreso</label>
+              <input v-model.number="row.price_in" type="number" step="0.01" min="0" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
             </div>
             <div class="sm:col-span-2">
-              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Notas del ítem</label>
-              <input v-model="row.notes" placeholder="Observaciones del bien" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
+              <label class="block text-[11px] font-semibold text-slate-600 mb-1">Observaciones del bien</label>
+              <input v-model="row.notes" placeholder="Opcional" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white" />
             </div>
           </div>
         </div>
       </div>
 
-      <!-- EDICIÓN: búsqueda rápida + selección múltiple -->
+      <!-- FLUJOS SOBRE BIENES EXISTENTES -->
       <div v-else class="border-t pt-4 space-y-3">
-        <div class="flex items-center justify-between text-[11px] text-slate-500">
-          <span v-if="isAjuste">Mostrando solo bienes activos disponibles para ajuste.</span>
-          <span v-else-if="isEncargo">Mostrando solo bienes activos disponibles para encargo.</span>
-          <span v-else-if="isDescargo">Mostrando solo bienes activos; selecciona los que tienen custodio activo para descargar.</span>
-          <span v-else-if="isCambioCustodio">Selecciona bienes que pertenezcan todos al mismo custodio actual.</span>
-          <span v-else>Selecciona los bienes sobre los que aplicará la transacción.</span>
+        <div class="text-[11px] text-slate-600">
+          <template v-if="isDescargo">
+            Mostrando solo bienes activos; todos los bienes seleccionados en un Descargo deben pertenecer al mismo custodio actual.
+          </template>
+          <template v-else-if="isCambioCustodio">
+            Selecciona bienes que pertenezcan todos al mismo custodio actual.
+          </template>
+          <template v-else-if="isEncargo">
+            Mostrando solo bienes activos; selecciona bienes sin custodio activo para encargar.
+          </template>
+          <template v-else>
+            Busca y selecciona los bienes para este movimiento.
+          </template>
         </div>
 
         <div class="flex gap-2">
           <input
             v-model="assetSearch"
-            @keyup.enter="searchProducts"
+            @keyup.enter.prevent="searchProducts"
             placeholder="Buscar por código ESBYE, serie, marca o modelo..."
             class="flex-1 rounded border border-slate-300 px-3 py-2"
           />
-          <button type="button" @click="searchProducts" class="rounded bg-slate-800 text-white px-4 py-2 font-semibold">
+          <button
+            type="button"
+            @click="searchProducts"
+            :disabled="searchingAssets"
+            class="rounded bg-slate-900 px-4 py-2 text-white font-semibold disabled:opacity-50"
+          >
             {{ searchingAssets ? 'Buscando...' : 'Buscar' }}
           </button>
         </div>
 
-        <div class="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y">
-          <div v-if="!searchingAssets && !visibleAssetResults.length" class="p-4 text-center text-slate-400">
-            No hay bienes disponibles con este criterio.
+        <div class="border border-slate-200 rounded-lg divide-y max-h-72 overflow-y-auto">
+          <div v-if="!visibleAssetResults.length" class="p-4 text-center text-slate-400">
+            No hay bienes para mostrar con este filtro.
           </div>
           <label
             v-for="p in visibleAssetResults"
             :key="p.id"
-            class="flex items-center gap-3 p-2.5 cursor-pointer"
-            :class="isAssetDisabled(p) ? 'bg-slate-50 opacity-60 cursor-not-allowed' : 'hover:bg-slate-50'"
+            class="flex items-center justify-between gap-3 px-3 py-2.5 transition"
+            :class="[
+              isSelected(p.id) ? 'bg-indigo-50/70' : 'hover:bg-slate-50',
+              isAssetDisabled(p) && !isSelected(p.id) ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer',
+            ]"
           >
-            <input
-              type="checkbox"
-              :checked="isSelected(p.id)"
-              :disabled="isAssetDisabled(p)"
-              @change="toggleAsset(p)"
-            />
-            <span class="font-mono text-slate-900">{{ p.esbye_code || p.code || '-' }}</span>
-            <span class="font-medium text-slate-800">{{ p.description }}</span>
-            <span
-              v-if="hasActiveCustodian(p) || getCustodianId(p)"
-              class="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800"
-            >
-              Custodio: {{ formatEmployee(extractCurrentCustodian(p)) }}
-            </span>
-            <span
-              v-else
-              class="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800"
-            >
-              Sin custodio activo
-            </span>
-            <span class="text-slate-500 ml-auto">
-              {{ [p.serial_number, p.brand, p.model].filter(Boolean).join(' - ') }}
-            </span>
+            <div class="flex items-center gap-2.5 min-w-0">
+              <input
+                type="checkbox"
+                :checked="isSelected(p.id)"
+                :disabled="isAssetDisabled(p) && !isSelected(p.id)"
+                @change="toggleAsset(p)"
+              />
+              <span class="font-mono font-semibold text-slate-800 whitespace-nowrap">
+                {{ p.esbye_code || p.code || `#${p.id}` }}
+              </span>
+              <span class="truncate text-slate-700">{{ p.description || p.name || '-' }}</span>
+              <span
+                v-if="hasActiveCustodian(p)"
+                class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-semibold whitespace-nowrap"
+              >
+                Custodio: {{ formatEmployee(extractCurrentCustodian(p)) }}
+              </span>
+              <span
+                v-else
+                class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-semibold whitespace-nowrap"
+              >
+                Sin custodio activo
+              </span>
+            </div>
+            <div class="text-[11px] text-slate-400 whitespace-nowrap">
+              {{ [p.serial_number, p.brand, p.model].filter(Boolean).join(' - ') || '-' }}
+            </div>
           </label>
         </div>
 
-        <div v-if="selectedAssets.length" class="flex flex-wrap gap-1.5">
-          <span
-            v-for="sel in selectedAssets"
-            :key="sel.id"
-            class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px]"
+        <!-- Chips de bienes seleccionados -->
+        <div v-if="selectedAssets.length" class="flex flex-wrap gap-2 pt-1">
+          <button
+            v-for="p in selectedAssets"
+            :key="p.id"
+            type="button"
+            @click="toggleAsset(p)"
+            class="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-3 py-1 text-[11px] text-indigo-800 hover:bg-indigo-100"
           >
-            {{ sel.esbye_code || sel.code }} · {{ sel.description }}
-            <button type="button" @click="toggleAsset(sel)" class="font-bold">×</button>
-          </span>
+            <span>{{ p.esbye_code || p.code || p.id }} · {{ p.description || p.name || '' }}</span>
+            <span class="font-bold">×</span>
+          </button>
         </div>
 
-        <div v-if="form.mode === 'cambio_caracteristicas'" class="grid grid-cols-2 md:grid-cols-5 gap-2 pt-2">
+        <!-- Campos adicionales para Cambio de características -->
+        <div v-if="isCambioCaracteristicas" class="border-t pt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
           <div>
             <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nueva marca</label>
-            <input v-model="form.characteristics.brand" placeholder="Marca" class="w-full rounded border border-slate-300 px-2.5 py-2" />
+            <input v-model="form.characteristics.brand" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
           </div>
           <div>
             <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nuevo modelo</label>
-            <input v-model="form.characteristics.model" placeholder="Modelo" class="w-full rounded border border-slate-300 px-2.5 py-2" />
+            <input v-model="form.characteristics.model" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
           </div>
           <div>
             <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nueva serie</label>
-            <input v-model="form.characteristics.serial_number" placeholder="Serie" class="w-full rounded border border-slate-300 px-2.5 py-2" />
+            <input v-model="form.characteristics.serial_number" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
           </div>
           <div>
             <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nuevo color</label>
-            <input v-model="form.characteristics.color" placeholder="Color" class="w-full rounded border border-slate-300 px-2.5 py-2" />
+            <input v-model="form.characteristics.color" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
           </div>
           <div>
-            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Condición</label>
-            <input v-model="form.characteristics.condition" placeholder="BUENO" class="w-full rounded border border-slate-300 px-2.5 py-2" />
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Nueva condición</label>
+            <select v-model="form.characteristics.condition" class="w-full rounded border border-slate-300 px-2.5 py-1.5 bg-white">
+              <option value="BUENO">BUENO</option>
+              <option value="REGULAR">REGULAR</option>
+              <option value="MALO">MALO</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-[11px] font-semibold text-slate-600 mb-1">Notas de cambio</label>
+            <input v-model="form.characteristics.notes" class="w-full rounded border border-slate-300 px-2.5 py-1.5" />
           </div>
         </div>
       </div>
 
-      <div class="flex justify-end gap-2 pt-4 border-t">
-        <router-link :to="{ name: 'transactions' }" class="px-4 py-2 rounded border border-slate-300 text-slate-700">
+      <!-- Botones finales -->
+      <div class="flex justify-end gap-2 border-t pt-4">
+        <router-link
+          :to="{ name: 'transactions' }"
+          class="rounded-lg border border-slate-300 px-4 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+        >
           Cancelar
         </router-link>
-        <button type="submit" :disabled="saving" class="px-5 py-2 rounded bg-indigo-600 text-white font-semibold hover:bg-indigo-700">
-          {{ saving ? 'Guardando...' : 'Registrar Transacción' }}
+        <button
+          type="submit"
+          :disabled="saving"
+          class="rounded-lg bg-indigo-600 px-5 py-2 font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+        >
+          {{ saving ? 'Registrando...' : 'Registrar Transacción' }}
         </button>
       </div>
     </form>
