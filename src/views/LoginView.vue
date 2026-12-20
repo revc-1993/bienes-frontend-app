@@ -133,7 +133,7 @@ const handleSubmit = async () => {
             </div>
           </div>
 
-          <div class="flex items-center justify-between pt-0.5">
+          <div class="flex items-center justify-between gap-2 pt-0.5">
             <label class="inline-flex items-center gap-2 text-slate-600 cursor-pointer select-none">
               <input
                 v-model="remember"
@@ -142,6 +142,13 @@ const handleSubmit = async () => {
               />
               <span>Mantener sesión activa</span>
             </label>
+
+            <router-link
+              to="/forgot-password"
+              class="font-semibold text-sky-700 hover:text-sky-800 hover:underline whitespace-nowrap"
+            >
+              ¿Olvidaste tu contraseña?
+            </router-link>
           </div>
 
           <button

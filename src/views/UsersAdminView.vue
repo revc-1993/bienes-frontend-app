@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import api from '../api/axios'
 import TablePagination from '../components/TablePagination.vue'
 
@@ -10,6 +10,8 @@ const statusFilter = ref('')
 const loading = ref(false)
 const error = ref('')
 const success = ref('')
+const activationUrlPreview = ref('')
+const resendingId = ref(null)
 
 const pagination = ref({
   current_page: 1,
@@ -20,17 +22,13 @@ const pagination = ref({
   to: 0,
 })
 
-// Modal crear usuario (siempre nace en pending)
+// Modal crear usuario: vinculado a empleado, sin contraseña conocida por el admin
 const showCreateModal = ref(false)
 const creating = ref(false)
 const newUser = ref({
-  name: '',
-  ci: '',
-  email: '',
-  password: '',
-  password_confirmation: '',
-  role: 'operador',
   employee_id: '',
+  email: '',
+  role: 'operador',
 })
 
 const statusOptions = [
@@ -43,6 +41,19 @@ const roleOptions = [
   { value: 'operador', label: 'Operador' },
   { value: 'admin', label: 'Administrador' },
 ]
+
+const selectedEmployee = computed(() =>
+  employees.value.find((e) => Number(e.id) === Number(newUser.value.employee_id)) || null
+)
+
+const availableEmployees = computed(() => {
+  const assignedIds = new Set(
+    users.value
+      .map((u) => Number(u.employee_id ?? u.employee?.id))
+      .filter(Boolean)
+  )
+  return employees.value.filter((emp) => !assignedIds.has(Number(emp.id)))
+})
 
 const statusLabel = (status) =>
   statusOptions.find((s) => s.value === status)?.label || status
@@ -100,15 +111,27 @@ const fetchEmployees = async () => {
   }
 }
 
+const openCreateModal = () => {
+  error.value = ''
+  newUser.value = {
+    employee_id: '',
+    email: '',
+    role: 'operador',
+  }
+  showCreateModal.value = true
+}
+
 const saveUser = async (user) => {
   error.value = ''
   success.value = ''
+  activationUrlPreview.value = ''
   try {
     await api.patch(`/users/${user.id}/approve`, {
       role: user.role,
       account_status: user.account_status,
     })
-    success.value = `Usuario ${user.name || user.email} actualizado (${statusLabel(user.account_status)}).`
+    const displayName = user.employee?.full_name || user.name || user.email
+    success.value = `Usuario ${displayName} actualizado (${statusLabel(user.account_status)}).`
     await fetchUsers(pagination.value.current_page)
   } catch (e) {
     const errs = e.response?.data?.errors
@@ -117,26 +140,49 @@ const saveUser = async (user) => {
   }
 }
 
+const resendActivation = async (user) => {
+  error.value = ''
+  success.value = ''
+  activationUrlPreview.value = ''
+  resendingId.value = user.id
+  try {
+    const { data } = await api.post(`/users/${user.id}/resend-activation`)
+    success.value = data.message || `Enlace de activación reenviado a ${user.email}.`
+    activationUrlPreview.value = data.activation_url || ''
+  } catch (e) {
+    error.value = e.response?.data?.message || 'No se pudo reenviar la activación.'
+  } finally {
+    resendingId.value = null
+  }
+}
+
 const createUser = async () => {
   error.value = ''
   success.value = ''
+  activationUrlPreview.value = ''
+
+  if (!newUser.value.employee_id) {
+    error.value = 'Debes seleccionar un funcionario para vincular la cuenta.'
+    return
+  }
+
   creating.value = true
   try {
     const payload = {
-      ...newUser.value,
-      employee_id: newUser.value.employee_id || null,
+      employee_id: Number(newUser.value.employee_id),
+      email: newUser.value.email.trim(),
+      role: newUser.value.role,
     }
     const { data } = await api.post('/users', payload)
-    success.value = data.message || 'Usuario creado en estado pendiente.'
+    success.value =
+      data.message ||
+      'Usuario creado en pendiente. Se envió el enlace para que defina su contraseña.'
+    activationUrlPreview.value = data.activation_url || ''
     showCreateModal.value = false
     newUser.value = {
-      name: '',
-      ci: '',
-      email: '',
-      password: '',
-      password_confirmation: '',
-      role: 'operador',
       employee_id: '',
+      email: '',
+      role: 'operador',
     }
     await fetchUsers(1)
   } catch (e) {
@@ -158,7 +204,9 @@ onMounted(async () => {
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-lg font-bold text-slate-900">Gestión de Usuarios</h1>
-        <p class="text-xs text-slate-500">Alta en estado pendiente, aprobación de cuentas y asignación de roles</p>
+        <p class="text-xs text-slate-500">
+          Vinculación a funcionario, activación por correo y asignación de roles
+        </p>
       </div>
       <div class="flex flex-wrap gap-2">
         <input
@@ -183,7 +231,7 @@ onMounted(async () => {
         </button>
         <button
           type="button"
-          @click="showCreateModal = true"
+          @click="openCreateModal"
           class="rounded-lg bg-emerald-600 text-white px-4 py-2 text-xs font-semibold hover:bg-emerald-700"
         >
           + Nuevo Usuario
@@ -192,6 +240,13 @@ onMounted(async () => {
     </div>
 
     <div v-if="success" class="p-3 rounded-lg bg-emerald-50 text-emerald-700 text-xs">{{ success }}</div>
+    <div
+      v-if="activationUrlPreview"
+      class="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2"
+    >
+      <span class="font-medium">Enlace temporal de activación:</span>
+      <code class="font-mono break-all">{{ activationUrlPreview }}</code>
+    </div>
     <div v-if="error" class="p-3 rounded-lg bg-red-50 text-red-700 text-xs">{{ error }}</div>
 
     <div class="bg-white rounded-lg border border-slate-200 overflow-hidden">
@@ -218,7 +273,7 @@ onMounted(async () => {
               <td class="p-3 font-semibold text-slate-900">
                 {{ u.employee?.full_name || u.name || u.username || u.email }}
               </td>
-              <td class="p-3 text-slate-600">{{ u.ci }} · {{ u.email }}</td>
+              <td class="p-3 text-slate-600">{{ u.employee?.ci || u.ci || '-' }} · {{ u.email }}</td>
               <td class="p-3 text-slate-500">
                 {{ u.employee?.department?.area?.eod?.name || '-' }} / {{ u.employee?.department?.name || '-' }}
               </td>
@@ -237,7 +292,15 @@ onMounted(async () => {
                   </option>
                 </select>
               </td>
-              <td class="p-3 text-right">
+              <td class="p-3 text-right whitespace-nowrap">
+                <button
+                  type="button"
+                  :disabled="u.role === 'root' || resendingId === u.id"
+                  @click="resendActivation(u)"
+                  class="mr-1.5 rounded border border-slate-300 text-slate-700 px-2.5 py-1 text-[11px] font-semibold hover:bg-slate-50 disabled:opacity-40"
+                >
+                  {{ resendingId === u.id ? 'Enviando...' : 'Reenviar enlace' }}
+                </button>
                 <button
                   type="button"
                   :disabled="u.role === 'root'"
@@ -271,35 +334,60 @@ onMounted(async () => {
     <div v-if="showCreateModal" class="fixed inset-0 bg-slate-900/50 flex items-center justify-center p-4 z-50">
       <form @submit.prevent="createUser" class="bg-white rounded-xl border border-slate-200 max-w-md w-full p-6 space-y-3 text-xs">
         <div class="flex items-center justify-between">
-          <h2 class="text-sm font-bold text-slate-900">Crear usuario (inicia Pendiente)</h2>
+          <h2 class="text-sm font-bold text-slate-900">Vincular usuario a funcionario</h2>
           <button type="button" @click="showCreateModal = false" class="text-slate-400 hover:text-slate-700">✕</button>
         </div>
 
-        <input v-model="newUser.name" required placeholder="Nombre completo" class="w-full rounded border border-slate-300 px-3 py-2" />
-        <input v-model="newUser.ci" required placeholder="Cédula (CI)" class="w-full rounded border border-slate-300 px-3 py-2" />
-        <input v-model="newUser.email" type="email" required placeholder="Correo electrónico" class="w-full rounded border border-slate-300 px-3 py-2" />
-
-        <div class="grid grid-cols-2 gap-2">
-          <select v-model="newUser.role" class="rounded border border-slate-300 px-3 py-2">
-            <option v-for="r in roleOptions" :key="r.value" :value="r.value">{{ r.label }}</option>
-          </select>
-          <select v-model="newUser.employee_id" class="rounded border border-slate-300 px-3 py-2">
-            <option value="">Funcionario (opcional)</option>
-            <option v-for="emp in employees" :key="emp.id" :value="emp.id">
-              {{ emp.full_name || `${emp.name} ${emp.lastname}` }}
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Funcionario</label>
+          <select v-model="newUser.employee_id" required class="w-full rounded border border-slate-300 px-3 py-2 bg-white">
+            <option value="">-- Seleccionar funcionario --</option>
+            <option v-for="emp in availableEmployees" :key="emp.id" :value="emp.id">
+              {{ emp.full_name || `${emp.name} ${emp.lastname}` }} ({{ emp.ci }})
             </option>
           </select>
         </div>
 
-        <input v-model="newUser.password" type="password" required placeholder="Contraseña (mín. 8)" class="w-full rounded border border-slate-300 px-3 py-2" />
-        <input v-model="newUser.password_confirmation" type="password" required placeholder="Confirmar contraseña" class="w-full rounded border border-slate-300 px-3 py-2" />
+        <div
+          v-if="selectedEmployee"
+          class="rounded-lg bg-slate-50 border border-slate-200 p-3 space-y-1 text-[11px] text-slate-600"
+        >
+          <div><strong class="text-slate-800">CI:</strong> {{ selectedEmployee.ci }}</div>
+          <div><strong class="text-slate-800">Cargo:</strong> {{ selectedEmployee.job_title || 'Sin cargo' }}</div>
+          <div>
+            <strong class="text-slate-800">Ubicación:</strong>
+            {{ selectedEmployee.department?.area?.eod?.name || '-' }} / {{ selectedEmployee.department?.name || '-' }}
+          </div>
+        </div>
+
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Correo institucional</label>
+          <input
+            v-model="newUser.email"
+            type="email"
+            required
+            placeholder="funcionario@msp.gob.ec"
+            class="w-full rounded border border-slate-300 px-3 py-2"
+          />
+        </div>
+
+        <div>
+          <label class="block font-semibold text-slate-700 mb-1">Rol</label>
+          <select v-model="newUser.role" class="w-full rounded border border-slate-300 px-3 py-2 bg-white">
+            <option v-for="r in roleOptions" :key="r.value" :value="r.value">{{ r.label }}</option>
+          </select>
+        </div>
+
+        <p class="text-[11px] text-slate-500">
+          Nombres, apellidos y cédula se toman del funcionario vinculado. El usuario definirá su propia contraseña desde el enlace de activación.
+        </p>
 
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" @click="showCreateModal = false" class="px-3 py-2 rounded border border-slate-300">
             Cancelar
           </button>
           <button type="submit" :disabled="creating" class="px-4 py-2 rounded bg-indigo-600 text-white font-semibold disabled:opacity-60">
-            {{ creating ? 'Creando...' : 'Crear en Pendiente' }}
+            {{ creating ? 'Enviando...' : 'Crear y enviar enlace' }}
           </button>
         </div>
       </form>

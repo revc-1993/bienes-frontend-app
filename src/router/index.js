@@ -15,6 +15,24 @@ import SettingsView from '../views/SettingsView.vue'
 const routes = [
   { path: '/login', name: 'login', component: LoginView, meta: { guest: true } },
   {
+    path: '/activate-account',
+    name: 'activate-account',
+    component: () => import('../views/ActivateAccountView.vue'),
+    meta: { guest: true },
+  },
+  {
+    path: '/forgot-password',
+    name: 'forgot-password',
+    component: () => import('../views/ForgotPasswordView.vue'),
+    meta: { guest: true },
+  },
+  {
+    path: '/reset-password',
+    name: 'reset-password',
+    component: () => import('../views/ResetPasswordView.vue'),
+    meta: { guest: true },
+  },
+  {
     path: '/',
     component: DashboardLayout,
     meta: { requiresAuth: true },
